@@ -323,6 +323,10 @@ router.get('/pricing', getPricingTables);
  */
 router.put('/pricing', authorizeAdmin, validate(updatePricingTablesSchema), updatePricingTables);
 
+/** Alias: Admin Catalog → Price set (primary path: /api/quotations/catalog-component-pricing) */
+router.get('/catalog-component-pricing', getCatalogComponentPricing);
+router.put('/catalog-component-pricing', authorizeAdmin, updateCatalogComponentPricing);
+
 export default router;
 
 
