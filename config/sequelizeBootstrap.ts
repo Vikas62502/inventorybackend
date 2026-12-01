@@ -602,6 +602,36 @@ const ensureFileLoginDealerEditAccessColumn = async (): Promise<void> => {
   }
 };
 
+/** Free-text loan / cash collection status (Meter Installation Pending Update). */
+const ensureLoanCashStatusColumns = async (): Promise<void> => {
+  try {
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "loanStatus" TEXT NULL;'
+    );
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "cashStatus" TEXT NULL;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure loanStatus/cashStatus columns', { message });
+  }
+};
+
+/** Visit Complete Visit media — meter + visitor geotag (distinct from site images). */
+const ensureVisitMeterGeotagColumns = async (): Promise<void> => {
+  try {
+    await sequelize.query(
+      'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "meterImage" VARCHAR(1000) NULL;'
+    );
+    await sequelize.query(
+      'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "geotagImage" VARCHAR(1000) NULL;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure visits meterImage/geotagImage columns', { message });
+  }
+};
+
 /**
  * Resolves after DB auth + lightweight schema fixes. Server should await this before binding the port
  * so the first request never hits a missing-column error.
@@ -630,6 +660,8 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureApprovalOtpVerifiedColumns();
     await ensureConsentEmailSentColumns();
     await ensureFileLoginDealerEditAccessColumn();
+    await ensureLoanCashStatusColumns();
+    await ensureVisitMeterGeotagColumns();
     logger.info('PostgreSQL database connected successfully');
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

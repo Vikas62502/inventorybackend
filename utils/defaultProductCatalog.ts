@@ -113,8 +113,7 @@ export const DEFAULT_CABLE_BRANDS = ['Polycab', 'Havells', 'Finolex'] as const;
 
 export const DEFAULT_STRUCTURE_TYPES = [
   'GI Structure',
-  'Aluminum Structure',
-  'MS Structure',
+  'HDGI Structure',
   'Mono rail'
 ] as const;
 

@@ -125,9 +125,8 @@ const mapVisitDetailPayload = async (visit: Visit): Promise<Record<string, unkno
   const assignments = vAny.assignments || [];
   const resolvedImages = await resolveMediaUrls(visit.images);
   const resolvedRowDiagramImage = await resolveMediaUrl((visit as any).rowDiagramImage);
-  const resolvedMeterImage = await resolveMediaUrl(
-    (visit as any).meterImage || (Array.isArray(resolvedImages) ? resolvedImages[0] : null)
-  );
+  const resolvedMeterImage = await resolveMediaUrl((visit as any).meterImage || null);
+  const resolvedGeotagImage = await resolveMediaUrl((visit as any).geotagImage || null);
 
   const visitors = assignments.map((a: any) => {
     const visitor = a.visitor;
@@ -191,6 +190,8 @@ const mapVisitDetailPayload = async (visit: Visit): Promise<Record<string, unkno
     row_diagram_image: resolvedRowDiagramImage,
     meterImage: resolvedMeterImage,
     meter_image: resolvedMeterImage,
+    geotagImage: resolvedGeotagImage,
+    geotag_image: resolvedGeotagImage,
     rejectionReason: visit.rejectionReason,
     visitors,
     otherVisitors: visitors,
@@ -251,14 +252,14 @@ export const uploadVisitMedia = async (req: Request, res: Response): Promise<voi
 
     const fieldName = typeof req.body?.field === 'string' ? req.body.field.trim() : '';
     const file = req.file as Express.Multer.File | undefined;
-    const allowedFields = new Set(['images', 'rowDiagramImage', 'meterImage']);
+    const allowedFields = new Set(['images', 'rowDiagramImage', 'meterImage', 'geotagImage']);
 
     if (!fieldName || !allowedFields.has(fieldName)) {
       res.status(400).json({
         success: false,
         error: {
           code: 'VALIDATION_ERROR',
-          message: 'field must be one of images, rowDiagramImage, meterImage',
+          message: 'field must be one of images, rowDiagramImage, meterImage, geotagImage',
           details: [{ field: 'field', message: 'Invalid visit media field' }]
         }
       });
@@ -281,6 +282,18 @@ export const uploadVisitMedia = async (req: Request, res: Response): Promise<voi
     const storedValue = key;
     const usableUrl = (await resolveBrowsableMediaUrl(key)) || key;
     const urlKey = `${fieldName}Url`;
+
+    // Persist immediately so meter/geotag stay distinct from site images after refresh.
+    if (fieldName === 'images') {
+      const existing = normalizeVisitMediaUrls(Array.isArray(visit.images) ? visit.images : []);
+      await (visit as any).update({ images: dedupeMediaUrls([...existing, storedValue]) });
+    } else if (fieldName === 'rowDiagramImage') {
+      await (visit as any).update({ rowDiagramImage: storedValue });
+    } else if (fieldName === 'meterImage') {
+      await (visit as any).update({ meterImage: storedValue });
+    } else if (fieldName === 'geotagImage') {
+      await (visit as any).update({ geotagImage: storedValue });
+    }
 
     logInfo('Visit media uploaded', { visitId: visit.id, field: fieldName, visitorId: req.visitor.id });
     res.status(200).json({
@@ -809,9 +822,8 @@ export const getAllVisits = async (req: Request, res: Response): Promise<void> =
       const assignments = vAny.assignments || [];
       const resolvedImages = await resolveMediaUrls(v.images);
       const resolvedRowDiagramImage = await resolveMediaUrl((v as any).rowDiagramImage);
-      const resolvedMeterImage = await resolveMediaUrl(
-        (v as any).meterImage || (Array.isArray(resolvedImages) ? resolvedImages[0] : null)
-      );
+      const resolvedMeterImage = await resolveMediaUrl((v as any).meterImage || null);
+      const resolvedGeotagImage = await resolveMediaUrl((v as any).geotagImage || null);
 
       // Get full visitor details
       const visitors = assignments.map((a: any) => {
@@ -872,6 +884,8 @@ export const getAllVisits = async (req: Request, res: Response): Promise<void> =
         row_diagram_image: resolvedRowDiagramImage,
         meterImage: resolvedMeterImage,
         meter_image: resolvedMeterImage,
+        geotagImage: resolvedGeotagImage,
+        geotag_image: resolvedGeotagImage,
         rejectionReason: v.rejectionReason,
         visitors: visitors,
         createdAt: v.createdAt,
@@ -1224,9 +1238,11 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
       images,
       rowDiagramImage,
       meterImage,
+      geotagImage,
       existingImages,
       existingRowDiagramImage,
       existingMeterImage,
+      existingGeotagImage,
       notes
     } = req.body;
 
@@ -1237,6 +1253,7 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
     const imageFiles = files.images || [];
     const rowDiagramFile = (files.rowDiagramImage || [])[0];
     const meterImageFile = (files.meterImage || [])[0];
+    const geotagImageFile = (files.geotagImage || [])[0];
 
     const storedVisitImages = normalizeVisitMediaUrls(Array.isArray(visit.images) ? visit.images : []);
     const existingImageUrls = existingImages !== undefined
@@ -1248,6 +1265,7 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
       .map((file) => mediaRefFromUploadedFile(file))
       .filter((url): url is string => !!url);
     const uploadedMeterImageUrl = mediaRefFromUploadedFile(meterImageFile);
+    const uploadedGeotagImageUrl = mediaRefFromUploadedFile(geotagImageFile);
     const mergedImages = dedupeMediaUrls([...existingImageUrls, ...uploadedImageUrls]);
 
     const rowDiagramImageUrl =
@@ -1261,6 +1279,12 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
       normalizeVisitMediaUrl(meterImage) ||
       normalizeVisitMediaUrl(existingMeterImage) ||
       normalizeVisitMediaUrl((visit as any).meterImage) ||
+      null;
+    const geotagImageUrl =
+      uploadedGeotagImageUrl ||
+      normalizeVisitMediaUrl(geotagImage) ||
+      normalizeVisitMediaUrl(existingGeotagImage) ||
+      normalizeVisitMediaUrl((visit as any).geotagImage) ||
       null;
 
     const parsedLength = toOptionalFiniteNumber(length);
@@ -1329,16 +1353,16 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
       Number(((visit as any).frontLegFeet ?? 0)) === Number(parsedFrontLegFeet ?? 0) &&
       String((visit as any).rowDiagramImage || '') === String(rowDiagramImageUrl || '') &&
       String((visit as any).meterImage || '') === String(meterImageUrl || '') &&
+      String((visit as any).geotagImage || '') === String(geotagImageUrl || '') &&
       JSON.stringify(storedVisitImages) === JSON.stringify(mergedImages) &&
       String(visit.notes || '') === String(nextNotes || '') &&
       String(visit.feedback || '') === String(nextFeedback || '');
 
-    if (noScalarChange && imageFiles.length === 0 && !rowDiagramFile && !meterImageFile) {
+    if (noScalarChange && imageFiles.length === 0 && !rowDiagramFile && !meterImageFile && !geotagImageFile) {
       const responseImages = await resolveMediaUrls(visit.images);
       const responseRowDiagramImage = await resolveMediaUrl((visit as any).rowDiagramImage);
-      const responseMeterImage = await resolveMediaUrl(
-        meterImageUrl || (Array.isArray(responseImages) ? responseImages[0] : null)
-      );
+      const responseMeterImage = await resolveMediaUrl((visit as any).meterImage || null);
+      const responseGeotagImage = await resolveMediaUrl((visit as any).geotagImage || null);
       res.json({
         success: true,
         data: {
@@ -1357,6 +1381,8 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
           row_diagram_image: responseRowDiagramImage,
           meterImage: responseMeterImage,
           meter_image: responseMeterImage,
+          geotagImage: responseGeotagImage,
+          geotag_image: responseGeotagImage,
           notes: visit.notes || visit.feedback || null,
           feedback: visit.feedback || visit.notes || null,
           updatedAt: visit.updatedAt
@@ -1376,6 +1402,7 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
       frontLegFeet: parsedFrontLegFeet,
       rowDiagramImage: rowDiagramImageUrl,
       meterImage: meterImageUrl,
+      geotagImage: geotagImageUrl,
       images: mergedImages,
       feedback: nextFeedback,
       notes: nextNotes
@@ -1384,9 +1411,8 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
 
     const responseImages = await resolveMediaUrls(visit.images);
     const responseRowDiagramImage = await resolveMediaUrl((visit as any).rowDiagramImage);
-    const responseMeterImage = await resolveMediaUrl(
-      meterImageUrl || (Array.isArray(responseImages) ? responseImages[0] : null)
-    );
+    const responseMeterImage = await resolveMediaUrl((visit as any).meterImage || null);
+    const responseGeotagImage = await resolveMediaUrl((visit as any).geotagImage || null);
 
     res.json({
       success: true,
@@ -1406,6 +1432,8 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
         row_diagram_image: responseRowDiagramImage,
         meterImage: responseMeterImage,
         meter_image: responseMeterImage,
+        geotagImage: responseGeotagImage,
+        geotag_image: responseGeotagImage,
         notes: visit.notes || visit.feedback || notes || null,
         feedback: visit.feedback || visit.notes || notes || null,
         updatedAt: visit.updatedAt

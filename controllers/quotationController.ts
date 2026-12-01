@@ -136,7 +136,13 @@ import {
   buildFinalConfirmationApiFields
 } from '../utils/finalConfirmationDocuments';
 import { isPanelSizeAllowed, isAllowedPanelBrandForCatalog, normalizeProductCatalog } from '../utils/productCatalogNormalize';
-import { GI_STRUCTURE, isMonoRealStructure, normalizeStructureType } from '../utils/structureType';
+import {
+  GI_STRUCTURE,
+  isAllowedExtraStructureType,
+  isHdgiStructure,
+  isMonoRealStructure,
+  normalizeStructureType,
+} from '../utils/structureType';
 import { isAllowedDisplayCableSize, isAsPerTheSet } from '../utils/productDisplayValues';
 import {
   isTataDcrPackageSet,
@@ -355,10 +361,10 @@ const validateProductSelection = (products: any, catalog: any): { isValid: boole
   //   errors.push(`Invalid inverter size: ${products.inverterSize}`);
   // }
 
-  // Validate structure selection
+  // Validate structure selection (Mono rail + HDGI always allowed; MS/Aluminum removed)
   if (
     products.structureType &&
-    !isMonoRealStructure(products.structureType) &&
+    !isAllowedExtraStructureType(products.structureType) &&
     catalog.structures?.types?.length > 0 &&
     !catalog.structures.types.includes(products.structureType)
   ) {
@@ -810,7 +816,10 @@ const applySellingPricesForAgent = async (products: any): Promise<any> => {
   }
 
   let structurePrice = await resolveSellingPriceByName(products.structureType || products.structureSize);
-  if (structurePrice === null && isMonoRealStructure(products.structureType)) {
+  if (
+    structurePrice === null &&
+    (isMonoRealStructure(products.structureType) || isHdgiStructure(products.structureType))
+  ) {
     structurePrice = await resolveSellingPriceByName(GI_STRUCTURE);
   }
   if (structurePrice !== null) {

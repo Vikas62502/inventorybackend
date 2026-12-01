@@ -186,9 +186,11 @@ export const completeVisitSchema = z.object({
   images: z.union([z.array(z.string()), z.string()]).optional(),
   rowDiagramImage: z.string().optional(),
   meterImage: z.string().optional(),
+  geotagImage: z.string().optional(),
   existingImages: z.union([z.array(z.string()), z.string()]).optional(),
   existingRowDiagramImage: z.string().optional(),
   existingMeterImage: z.string().optional(),
+  existingGeotagImage: z.string().optional(),
   notes: z.string().optional()
 });
 

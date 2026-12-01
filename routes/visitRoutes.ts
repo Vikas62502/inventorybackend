@@ -47,7 +47,8 @@ const handleCompleteVisitMultipart = (req: express.Request, res: express.Respons
   completeVisitUpload.fields([
     { name: 'images', maxCount: 20 },
     { name: 'rowDiagramImage', maxCount: 1 },
-    { name: 'meterImage', maxCount: 1 }
+    { name: 'meterImage', maxCount: 1 },
+    { name: 'geotagImage', maxCount: 1 }
   ])(req, res, (err: unknown) => {
     if (!err) {
       next();

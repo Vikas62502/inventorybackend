@@ -867,7 +867,9 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
               meteringRemarks: (q as any).meteringRemarks,
               meteringAuthorizedRepresentative: (q as any).meteringAuthorizedRepresentative,
               discomName: (q as any).discomName,
-              discomLocation: (q as any).discomLocation
+              discomLocation: (q as any).discomLocation,
+              loanStatus: (q as any).loanStatus,
+              cashStatus: (q as any).cashStatus
             }),
             ...(includeMedia
               ? await buildMeterInstallationPendingPhotoApiFields({
@@ -2418,7 +2420,9 @@ export const getAdminQuotationById = async (req: Request, res: Response): Promis
           meteringRemarks: quotationAny.meteringRemarks,
           meteringAuthorizedRepresentative: quotationAny.meteringAuthorizedRepresentative,
           discomName: quotationAny.discomName,
-          discomLocation: quotationAny.discomLocation
+          discomLocation: quotationAny.discomLocation,
+          loanStatus: quotationAny.loanStatus,
+          cashStatus: quotationAny.cashStatus
         }),
         ...(await buildMeterInstallationPendingPhotoApiFields({
           meterInstallationPhotoUrl: quotationAny.meterInstallationPhotoUrl,

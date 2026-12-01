@@ -15,6 +15,7 @@ import {
   PROPOSAL_VALIDITY_DAYS
 } from './proposalCompany';
 import { PDF_PANEL_RANGE_LABELS, type PdfPanelRangeKey } from '../quotationProductPdfDisplay';
+import { isHdgiStructure, normalizeStructureType } from '../structureType';
 
 export type ProposalPdfDocument = {
   quotationId: string;
@@ -273,12 +274,24 @@ const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
           }
         ]
       : []),
-    {
-      component: 'Mounting Structure',
-      specification: pick(p.structureType) || 'Hot Dip Galvanized Structure',
-      brandModel: pick(p.structureSize) || 'As per the set',
-      qty: 'As Per BOM'
-    },
+    (() => {
+      const structureType = normalizeStructureType(pick(p.structureType) || '') as string;
+      const structureSize = pick(p.structureSize) || '';
+      if (isHdgiStructure(structureType)) {
+        return {
+          component: 'Mounting Structure',
+          specification: 'As per the set',
+          brandModel: 'HDGI Structure',
+          qty: structureSize || 'As Required'
+        };
+      }
+      return {
+        component: 'Mounting Structure',
+        specification: structureType || 'Hot Dip Galvanized Structure',
+        brandModel: structureSize || 'As per the set',
+        qty: 'As Per BOM'
+      };
+    })(),
     {
       component: 'DC Cables',
       specification: `${pick(p.dcCableSize) || '4mm²/6mm²'} DC Solar Cable`,
@@ -287,7 +300,13 @@ const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
     },
     {
       component: 'AC Cables',
-      specification: `AC Output Cables, ${phase}`,
+      specification: (() => {
+        const size = pick(p.acCableSize) || '';
+        if (size && !/^as per the set$/i.test(size) && !/^as per set$/i.test(size)) {
+          return `${size} AC Output Cables, ${phase}`;
+        }
+        return `AC Output Cables, ${phase}`;
+      })(),
       brandModel: pick(p.acCableBrand) || 'Polycab / Standard',
       qty: 'As Per BOM'
     },

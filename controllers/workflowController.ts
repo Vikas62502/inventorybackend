@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { Op } from 'sequelize';
-import { Quotation, QuotationInstallationDoc, Dealer, Customer, QuotationProduct, Visit, VisitAssignment, Visitor, CustomPanel, QuotationDocument } from '../models/index-quotation';
+import { Quotation, QuotationInstallationDoc, QuotationPaymentPhase, Dealer, Customer, QuotationProduct, Visit, VisitAssignment, Visitor, CustomPanel, QuotationDocument } from '../models/index-quotation';
 import { enforceWorkflowFieldWriteOrRespond } from '../utils/moduleFieldPermissions';
 import { logError, logInfo } from '../utils/loggerHelper';
 import {
@@ -13,6 +13,8 @@ import {
   resolveInstallerQueueStatuses
 } from '../constants/workflowQueues';
 import { toDateOnlyStringOrNull, quotationPaymentApiFields } from '../utils/quotationApiJson';
+import { collectApiFields, dueDateApiFields } from '../utils/quotationPaymentPhases';
+import { normalizePaymentModeInput } from '../utils/paymentMode';
 import { getInstallationTeamIdFromRequest } from '../utils/installationTeamRole';
 import {
   buildPublicWorkflowFileUrl,
@@ -238,6 +240,9 @@ const getWorkflowQueue = async (
         : requestedStatuses[0] || targetStatus;
 
     if (meteringQueue) {
+      // BACKEND_METERING_QUEUE_PARITY: full queue for any authorizeMetering JWT.
+      // Do NOT add dealerId / officeLocation / selectedUserIds / moduleFieldPermissions
+      // office_only|selected_users list filters here — Admin count must equal Metering-access.
       // Metering queue reads meteringStatus (independent of installation_status).
       // Legacy fallback: also match installationStatus still holding a metering stage.
       const meteringClause =
@@ -383,6 +388,36 @@ const getWorkflowQueue = async (
       offset
     });
 
+    // Metering Remaining / Loan·Cash due need Accounts installments (same as Admin list).
+    const meteringPaymentPhaseMap = new Map<string, any[]>();
+    if (meteringQueue && quotations.rows.length > 0) {
+      const phaseRows = await QuotationPaymentPhase.findAll({
+        where: { quotationId: { [Op.in]: quotations.rows.map((q: any) => String(q.id)) } },
+        order: [
+          ['quotationId', 'ASC'],
+          ['phaseNumber', 'ASC']
+        ]
+      });
+      for (const phase of phaseRows as any[]) {
+        const qid = String(phase.quotationId);
+        if (!meteringPaymentPhaseMap.has(qid)) meteringPaymentPhaseMap.set(qid, []);
+        meteringPaymentPhaseMap.get(qid)!.push({
+          phaseNumber: Number(phase.phaseNumber),
+          phaseName: phase.phaseName,
+          amount: Number(phase.amount || 0),
+          paidAmount: Number(phase.paidAmount || 0),
+          paid_amount: Number(phase.paidAmount || 0),
+          status: phase.status,
+          ...dueDateApiFields(phase.dueDate),
+          paymentDate: phase.paymentDate ? new Date(phase.paymentDate).toISOString() : null,
+          paymentMode: normalizePaymentModeInput(phase.paymentMode) ?? null,
+          transactionId: phase.transactionId || null,
+          note: phase.note || null,
+          ...collectApiFields(phase)
+        });
+      }
+    }
+
     const finalConfirmationByQuotationId = await buildFinalConfirmationApiFieldsMany(
       quotations.rows.map((q: any) => ({
         quotationId: q.id,
@@ -505,7 +540,9 @@ const getWorkflowQueue = async (
               meteringRemarks: q.meteringRemarks,
               meteringAuthorizedRepresentative: (q as any).meteringAuthorizedRepresentative,
               discomName: q.discomName,
-              discomLocation: (q as any).discomLocation
+              discomLocation: (q as any).discomLocation,
+              loanStatus: (q as any).loanStatus,
+              cashStatus: (q as any).cashStatus
             }),
             ...installationPartialApiFields({
               installationStatus: q.installationStatus,
@@ -532,6 +569,33 @@ const getWorkflowQueue = async (
             ...quotationPaymentApiFields(
               typeof q.toJSON === 'function' ? q.toJSON() : (q as any)
             ),
+            ...(() => {
+              if (!meteringQueue) return {};
+              const phases = meteringPaymentPhaseMap.get(String(q.id)) || [];
+              const paid = phases.reduce(
+                (sum: number, p: any) => sum + Number(p.paidAmount || 0),
+                0
+              );
+              const subtotal = Number(q.subtotal || q.totalAmount || q.finalAmount || 0);
+              const discount = Number((q as any).discountAmount || 0);
+              const bankFees = Number((q as any).bankFees || (q as any).bank_fees || 0);
+              const settled = Boolean(
+                (q as any).finalSettlementApplied || (q as any).final_settlement_applied
+              );
+              const remainingAmount = settled
+                ? 0
+                : Math.max(0, Math.round(subtotal - discount - bankFees - paid));
+              return {
+                paymentPhases: phases,
+                payment_phases: phases,
+                installments: phases,
+                paidAmount: paid,
+                paid_amount: paid,
+                remainingAmount,
+                remaining_amount: remainingAmount,
+                remaining: remainingAmount
+              };
+            })(),
             ...(includeMedia
               ? await buildMeterInstallationPendingPhotoApiFields({
                   meterInstallationPhotoUrl: (q as any).meterInstallationPhotoUrl,
@@ -667,6 +731,12 @@ export const getBaldevQueue = async (req: Request, res: Response): Promise<void>
   await getWorkflowQueue(req, res, 'pending_baldev,installer_approved');
 };
 
+/**
+ * GET /api/metering/quotations — full Meter Process queue (Admin parity).
+ * Do NOT apply moduleFieldPermissions office_only / selected_users list filters here.
+ * Metering-access JWTs must see the same Meter Pending set as Admin.
+ * See BACKEND_METERING_QUEUE_PARITY.ts
+ */
 export const getMeteringQueue = async (req: Request, res: Response): Promise<void> => {
   const status = String(req.query.status || '').toLowerCase();
   const aliasMap: Record<string, string> = {
@@ -976,7 +1046,9 @@ export const meteringStatusUpdate = async (req: Request, res: Response): Promise
           meteringRemarks: quotation.meteringRemarks,
           meteringAuthorizedRepresentative: (quotation as any).meteringAuthorizedRepresentative,
           discomName: quotation.discomName,
-          discomLocation: (quotation as any).discomLocation
+          discomLocation: (quotation as any).discomLocation,
+          loanStatus: (quotation as any).loanStatus,
+          cashStatus: (quotation as any).cashStatus
         }),
         updatedAt: quotation.updatedAt
       }
@@ -1756,6 +1828,17 @@ export const saveMeteringDetails = async (req: Request, res: Response): Promise<
       parseTrimmedString(body.authorized_representative);
     const discomLocation =
       parseTrimmedString(body.discomLocation) ?? parseTrimmedString(body.discom_location);
+    // Empty string clears; missing key leaves existing value.
+    const loanStatusRaw = body.loanStatus ?? body.loan_status;
+    const cashStatusRaw = body.cashStatus ?? body.cash_status;
+    const loanStatus =
+      loanStatusRaw === undefined || loanStatusRaw === null
+        ? undefined
+        : String(loanStatusRaw).trim() || null;
+    const cashStatus =
+      cashStatusRaw === undefined || cashStatusRaw === null
+        ? undefined
+        : String(cashStatusRaw).trim() || null;
 
     if (meterType && !['solar', 'net', 'both'].includes(meterType)) {
       res.status(400).json({
@@ -1923,6 +2006,8 @@ export const saveMeteringDetails = async (req: Request, res: Response): Promise<
       ...(authorizedRepresentative !== undefined
         ? { meteringAuthorizedRepresentative: authorizedRepresentative }
         : {}),
+      ...(loanStatus !== undefined ? { loanStatus } : {}),
+      ...(cashStatus !== undefined ? { cashStatus } : {}),
       ...statusPatch
     } as any);
 
@@ -1969,7 +2054,9 @@ export const saveMeteringDetails = async (req: Request, res: Response): Promise<
           meteringRemarks: quotation.meteringRemarks,
           meteringAuthorizedRepresentative: (quotation as any).meteringAuthorizedRepresentative,
           discomName: quotation.discomName,
-          discomLocation: (quotation as any).discomLocation
+          discomLocation: (quotation as any).discomLocation,
+          loanStatus: (quotation as any).loanStatus,
+          cashStatus: (quotation as any).cashStatus
         }),
         meterType: quotation.meterType || null,
         meterNo: quotation.meterNo || null,

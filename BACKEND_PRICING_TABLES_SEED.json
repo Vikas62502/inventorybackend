@@ -2617,34 +2617,24 @@
       "price": 80000
     },
     {
-      "type": "Aluminum Structure",
+      "type": "HDGI Structure",
       "size": "1kW",
-      "price": 10000
+      "price": 8000
     },
     {
-      "type": "Aluminum Structure",
+      "type": "HDGI Structure",
       "size": "3kW",
-      "price": 30000
+      "price": 24000
     },
     {
-      "type": "Aluminum Structure",
+      "type": "HDGI Structure",
       "size": "5kW",
-      "price": 50000
+      "price": 40000
     },
     {
-      "type": "MS Structure",
-      "size": "1kW",
-      "price": 9000
-    },
-    {
-      "type": "MS Structure",
-      "size": "3kW",
-      "price": 27000
-    },
-    {
-      "type": "MS Structure",
-      "size": "5kW",
-      "price": 45000
+      "type": "HDGI Structure",
+      "size": "10kW",
+      "price": 80000
     },
     {
       "type": "Mono rail",

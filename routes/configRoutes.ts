@@ -45,7 +45,7 @@ router.use(authenticate);
  *                   brands: ["Growatt", "Solis", "Fronius", "Havells", "Polycab", "Delta"]
  *                   sizes: ["3kW", "5kW", "6kW", "8kW", "10kW", "15kW", "20kW", "25kW"]
  *                 structures:
- *                   types: ["GI Structure", "Aluminum Structure", "MS Structure"]
+ *                   types: ["GI Structure", "HDGI Structure", "Mono rail"]
  *                   sizes: ["1kW", "2kW", "3kW", "5kW", "10kW", "15kW", "20kW"]
  *                 meters:
  *                   brands: ["L&T", "HPL", "Havells", "Genus", "Secure"]
@@ -105,7 +105,7 @@ router.get('/products', getProductCatalog);
  *               brands: ["Growatt", "Solis", "Fronius", "Havells", "Polycab", "Delta"]
  *               sizes: ["3kW", "5kW", "6kW", "8kW", "10kW", "15kW", "20kW", "25kW"]
  *             structures:
- *               types: ["GI Structure", "Aluminum Structure", "MS Structure"]
+ *               types: ["GI Structure", "HDGI Structure", "Mono rail"]
  *               sizes: ["1kW", "2kW", "3kW", "5kW", "10kW", "15kW", "20kW"]
  *             meters:
  *               brands: ["L&T", "HPL", "Havells", "Genus", "Secure"]
@@ -135,7 +135,7 @@ router.get('/products', getProductCatalog);
  *                   brands: ["Growatt", "Solis", "Fronius"]
  *                   sizes: ["3kW", "5kW", "6kW", "8kW"]
  *                 structures:
- *                   types: ["GI Structure", "Aluminum Structure"]
+ *                   types: ["GI Structure", "HDGI Structure", "Mono rail"]
  *                   sizes: ["1kW", "2kW", "3kW", "5kW"]
  *                 meters:
  *                   brands: ["L&T", "HPL", "Havells"]
@@ -322,10 +322,6 @@ router.get('/pricing', getPricingTables);
  *         description: Internal server error
  */
 router.put('/pricing', authorizeAdmin, validate(updatePricingTablesSchema), updatePricingTables);
-
-/** Alias: Admin Catalog → Price set */
-router.get('/catalog-component-pricing', getCatalogComponentPricing);
-router.put('/catalog-component-pricing', authorizeAdmin, updateCatalogComponentPricing);
 
 export default router;
 

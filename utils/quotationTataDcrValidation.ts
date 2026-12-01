@@ -8,7 +8,7 @@ import {
   isAllowedMeterBrandForCatalog
 } from './quotationProductPdfDisplay';
 import { isAsPerTheSet, isAllowedDisplayCableSize } from './productDisplayValues';
-import { isMonoRealStructure } from './structureType';
+import { isAllowedExtraStructureType } from './structureType';
 
 export const TATA_DCR_ALLOWED_STRUCTURE_SIZES = [
   '3.1kW',
@@ -140,7 +140,7 @@ export const validateTataDcrProductSelection = (
 
   if (
     products.structureType &&
-    !isMonoRealStructure(products.structureType) &&
+    !isAllowedExtraStructureType(products.structureType) &&
     catalog.structures?.types?.length
   ) {
     if (!catalog.structures.types.includes(String(products.structureType))) {

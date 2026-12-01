@@ -13,6 +13,7 @@ import {
   DEFAULT_STRUCTURE_TYPES,
   normalizePanelSizeLabel
 } from './defaultProductCatalog';
+import { isRemovedStructureType } from './structureType';
 
 /** Catalog-safe aliases when DB still has legacy sizes. */
 export const panelSizeVariants = (value: unknown): string[] => {
@@ -76,7 +77,9 @@ export const normalizeProductCatalog = (catalog: any): any => {
       sizes: mergeUniqueStrings(catalog?.inverters?.sizes, DEFAULT_INVERTER_SIZES)
     },
     structures: {
-      types: mergeUniqueStrings(catalog?.structures?.types, DEFAULT_STRUCTURE_TYPES),
+      types: mergeUniqueStrings(catalog?.structures?.types, DEFAULT_STRUCTURE_TYPES).filter(
+        (type) => !isRemovedStructureType(type)
+      ),
       sizes: mergeUniqueStrings(catalog?.structures?.sizes, DEFAULT_STRUCTURE_SIZES)
     },
     meters: {

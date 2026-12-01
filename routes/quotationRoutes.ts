@@ -589,7 +589,7 @@ router.post('/',
  *                   brands: ["Growatt", "Solis", "Fronius", "Havells", "Polycab", "Delta"]
  *                   sizes: ["3kW", "5kW", "6kW", "8kW", "10kW", "15kW", "20kW", "25kW"]
  *                 structures:
- *                   types: ["GI Structure", "Aluminum Structure", "MS Structure"]
+ *                   types: ["GI Structure", "HDGI Structure", "Mono rail"]
  *                   sizes: ["1kW", "2kW", "3kW", "5kW", "10kW", "15kW", "20kW"]
  *                 meters:
  *                   brands: ["L&T", "HPL", "Havells", "Genus", "Secure"]

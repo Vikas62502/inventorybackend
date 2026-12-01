@@ -130,6 +130,10 @@ interface QuotationAttributes {
   meteringApprovedAt?: Date | null;
   meteringRemarks?: string | null;
   meteringAuthorizedRepresentative?: string | null;
+  /** Free-text loan collection status (Meter Install Update). */
+  loanStatus?: string | null;
+  /** Free-text cash collection status (Meter Install Update). */
+  cashStatus?: string | null;
   discomName?: string | null;
   discomLocation?: string | null;
   meterType?: 'solar' | 'net' | 'both' | null;
@@ -284,6 +288,8 @@ class Quotation extends Model<QuotationAttributes, QuotationCreationAttributes> 
   public meteringApprovedAt!: Date | null;
   public meteringRemarks!: string | null;
   public meteringAuthorizedRepresentative!: string | null;
+  public loanStatus!: string | null;
+  public cashStatus!: string | null;
   public discomName!: string | null;
   public discomLocation!: string | null;
   public meterType!: 'solar' | 'net' | 'both' | null;
@@ -680,6 +686,16 @@ Quotation.init(
       type: DataTypes.TEXT,
       allowNull: true,
       field: 'meteringAuthorizedRepresentative'
+    },
+    loanStatus: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'loanStatus'
+    },
+    cashStatus: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'cashStatus'
     },
     discomName: {
       type: DataTypes.STRING(255),

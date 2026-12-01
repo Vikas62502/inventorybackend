@@ -18,7 +18,7 @@
  *   normalizeProductCatalog merges defaults into the saved catalog, so it is ALWAYS present:
  */
 const productCatalogStructures = {
-  types: ['GI Structure', 'Aluminum Structure', 'MS Structure', 'Mono rail'],
+  types: ['GI Structure', 'HDGI Structure', 'Mono rail'],
   sizes: ['1kW', '2kW', '3kW', '5kW', '10kW', '15kW', '20kW']
 };
 /**

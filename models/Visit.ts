@@ -18,6 +18,10 @@ interface VisitAttributes {
   height?: number | null;
   images?: any | null; // JSONB field
   rowDiagramImage?: string | null;
+  /** Meter photo — must stay distinct from site `images`. */
+  meterImage?: string | null;
+  /** Visitor geotag photo on Complete Visit. */
+  geotagImage?: string | null;
   unit?: 'feet' | 'cm' | null;
   backLegFeet?: number | null;
   midLegFeet?: number | null;
@@ -26,7 +30,7 @@ interface VisitAttributes {
   updatedAt?: Date;
 }
 
-interface VisitCreationAttributes extends Optional<VisitAttributes, 'id' | 'locationLink' | 'notes' | 'status' | 'feedback' | 'rejectionReason' | 'length' | 'width' | 'height' | 'images' | 'rowDiagramImage' | 'unit' | 'backLegFeet' | 'midLegFeet' | 'frontLegFeet' | 'createdAt' | 'updatedAt'> {}
+interface VisitCreationAttributes extends Optional<VisitAttributes, 'id' | 'locationLink' | 'notes' | 'status' | 'feedback' | 'rejectionReason' | 'length' | 'width' | 'height' | 'images' | 'rowDiagramImage' | 'meterImage' | 'geotagImage' | 'unit' | 'backLegFeet' | 'midLegFeet' | 'frontLegFeet' | 'createdAt' | 'updatedAt'> {}
 
 class Visit extends Model<VisitAttributes, VisitCreationAttributes> implements VisitAttributes {
   public id!: string;
@@ -45,6 +49,8 @@ class Visit extends Model<VisitAttributes, VisitCreationAttributes> implements V
   public height!: number | null;
   public images!: any | null;
   public rowDiagramImage!: string | null;
+  public meterImage!: string | null;
+  public geotagImage!: string | null;
   public unit!: 'feet' | 'cm' | null;
   public backLegFeet!: number | null;
   public midLegFeet!: number | null;
@@ -117,6 +123,14 @@ Visit.init(
       allowNull: true
     },
     rowDiagramImage: {
+      type: DataTypes.STRING(1000),
+      allowNull: true
+    },
+    meterImage: {
+      type: DataTypes.STRING(1000),
+      allowNull: true
+    },
+    geotagImage: {
       type: DataTypes.STRING(1000),
       allowNull: true
     },

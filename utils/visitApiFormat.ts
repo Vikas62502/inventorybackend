@@ -131,9 +131,8 @@ export const formatAdminVisitReportRow = async (visit: any): Promise<Record<stri
   const core = buildAdminVisitReportCore(visit);
   const resolvedImages = await resolveBrowsableMediaUrls(visit.images);
   const resolvedRowDiagramImage = await resolveBrowsableMediaUrl(visit.rowDiagramImage);
-  const resolvedMeterImage = await resolveBrowsableMediaUrl(
-    visit.meterImage || (Array.isArray(resolvedImages) ? resolvedImages[0] : null)
-  );
+  const resolvedMeterImage = await resolveBrowsableMediaUrl(visit.meterImage || null);
+  const resolvedGeotagImage = await resolveBrowsableMediaUrl(visit.geotagImage || null);
 
   return {
     ...core,
@@ -142,7 +141,9 @@ export const formatAdminVisitReportRow = async (visit: any): Promise<Record<stri
     rowDiagramImage: resolvedRowDiagramImage,
     row_diagram_image: resolvedRowDiagramImage,
     meterImage: resolvedMeterImage,
-    meter_image: resolvedMeterImage
+    meter_image: resolvedMeterImage,
+    geotagImage: resolvedGeotagImage,
+    geotag_image: resolvedGeotagImage
   };
 };
 
@@ -155,9 +156,8 @@ export const formatVisitCompletionPayload = async (visit: any): Promise<Record<s
   const timeFields = parseVisitTimeFields(visit.visitTime);
   const resolvedImages = await resolveBrowsableMediaUrls(visit.images);
   const resolvedRowDiagramImage = await resolveBrowsableMediaUrl(visit.rowDiagramImage);
-  const resolvedMeterImage = await resolveBrowsableMediaUrl(
-    visit.meterImage || (Array.isArray(resolvedImages) ? resolvedImages[0] : null)
-  );
+  const resolvedMeterImage = await resolveBrowsableMediaUrl(visit.meterImage || null);
+  const resolvedGeotagImage = await resolveBrowsableMediaUrl(visit.geotagImage || null);
 
   const backLegFeet = visit.backLegFeet != null ? Number(visit.backLegFeet) : null;
   const midLegFeet = visit.midLegFeet != null ? Number(visit.midLegFeet) : null;
@@ -230,6 +230,8 @@ export const formatVisitCompletionPayload = async (visit: any): Promise<Record<s
     row_diagram_image: resolvedRowDiagramImage,
     meterImage: resolvedMeterImage,
     meter_image: resolvedMeterImage,
+    geotagImage: resolvedGeotagImage,
+    geotag_image: resolvedGeotagImage,
     feedback: visit.feedback ?? null,
     rejectionReason: visit.rejectionReason ?? null,
     visitors,

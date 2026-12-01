@@ -60,10 +60,14 @@ export const meteringDetailsEchoFields = (q: {
   meteringAuthorizedRepresentative?: string | null;
   discomName?: string | null;
   discomLocation?: string | null;
+  loanStatus?: string | null;
+  cashStatus?: string | null;
 }) => {
   const remarks = q.meteringRemarks ?? null;
   const authorized = q.meteringAuthorizedRepresentative ?? null;
   const location = q.discomLocation ?? null;
+  const loanStatus = q.loanStatus ?? null;
+  const cashStatus = q.cashStatus ?? null;
   return {
     discomName: q.discomName ?? null,
     discom_name: q.discomName ?? null,
@@ -77,6 +81,10 @@ export const meteringDetailsEchoFields = (q: {
     assignedPersonName: authorized,
     assigned_person_name: authorized,
     meteringAuthorizedRepresentative: authorized,
-    metering_authorized_representative: authorized
+    metering_authorized_representative: authorized,
+    loanStatus,
+    loan_status: loanStatus,
+    cashStatus,
+    cash_status: cashStatus
   };
 };

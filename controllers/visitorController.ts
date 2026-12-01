@@ -263,9 +263,8 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
 
       const resolvedImages = await resolveMediaUrls(v.images);
       const resolvedRowDiagramImage = await resolveMediaUrl(vAny.rowDiagramImage);
-      const resolvedMeterImage = await resolveMediaUrl(
-        vAny.meterImage || (Array.isArray(resolvedImages) ? resolvedImages[0] : null)
-      );
+      const resolvedMeterImage = await resolveMediaUrl(vAny.meterImage || null);
+      const resolvedGeotagImage = await resolveMediaUrl(vAny.geotagImage || null);
       return {
         ...baseVisit,
         quotation: {
@@ -298,6 +297,8 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
         row_diagram_image: resolvedRowDiagramImage,
         meterImage: resolvedMeterImage,
         meter_image: resolvedMeterImage,
+        geotagImage: resolvedGeotagImage,
+        geotag_image: resolvedGeotagImage,
         otherVisitors: mapAssignmentDetails(assignments.filter((a: any) => !actorIds.includes(a.visitorId))),
         assignedVisitors: mapAssignmentDetails(assignments),
         visitors: mapAssignmentSummary(assignments)

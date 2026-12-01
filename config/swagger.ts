@@ -486,7 +486,7 @@ const swaggerDefinition = {
               types: {
                 type: 'array',
                 items: { type: 'string' },
-                example: ['GI Structure', 'Aluminum Structure', 'MS Structure']
+                example: ['GI Structure', 'HDGI Structure', 'Mono rail']
               },
               sizes: {
                 type: 'array',
