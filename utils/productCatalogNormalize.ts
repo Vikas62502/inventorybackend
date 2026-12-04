@@ -77,9 +77,7 @@ export const normalizeProductCatalog = (catalog: any): any => {
       sizes: mergeUniqueStrings(catalog?.inverters?.sizes, DEFAULT_INVERTER_SIZES)
     },
     structures: {
-      types: mergeUniqueStrings(catalog?.structures?.types, DEFAULT_STRUCTURE_TYPES).filter(
-        (type) => !isRemovedStructureType(type)
-      ),
+      types: mergeUniqueStrings(catalog?.structures?.types, DEFAULT_STRUCTURE_TYPES),
       sizes: mergeUniqueStrings(catalog?.structures?.sizes, DEFAULT_STRUCTURE_SIZES)
     },
     meters: {
@@ -109,3 +107,61 @@ function mergeUniqueStrings(primary: unknown, extras: readonly string[]): string
   for (const item of extras) out.add(item);
   return Array.from(out);
 }
+
+/**
+ * §85 — Plain Havells aliases → catalog labels.
+ * ACDB: Havells (1|3-Phase) → Havells+Elmex (1|3-Phase)
+ * DCDB: Havells (1|3-Phase) → Elmex (1|3-Phase)
+ */
+export const normalizeAcdbOption = (raw: unknown): string => {
+  const value = String(raw || '').trim();
+  if (!value) return value;
+  const lower = value.toLowerCase().replace(/\s+/g, ' ');
+  if (lower === 'havells (1-phase)' || lower === 'havells 1-phase') {
+    return 'Havells+Elmex (1-Phase)';
+  }
+  if (lower === 'havells (3-phase)' || lower === 'havells 3-phase') {
+    return 'Havells+Elmex (3-Phase)';
+  }
+  return value;
+};
+
+export const normalizeDcdbOption = (raw: unknown): string => {
+  const value = String(raw || '').trim();
+  if (!value) return value;
+  const lower = value.toLowerCase().replace(/\s+/g, ' ');
+  if (lower === 'havells (1-phase)' || lower === 'havells 1-phase') {
+    return 'Elmex (1-Phase)';
+  }
+  if (lower === 'havells (3-phase)' || lower === 'havells 3-phase') {
+    return 'Elmex (3-Phase)';
+  }
+  return value;
+};
+
+/** True when value (or its Havells alias) is in catalog options. */
+export const isAllowedAcdbOption = (
+  raw: unknown,
+  catalogOptions: string[] | undefined
+): boolean => {
+  const normalized = normalizeAcdbOption(raw);
+  if (!normalized) return true;
+  if (!catalogOptions?.length) return true;
+  if (catalogOptions.includes(normalized) || catalogOptions.includes(String(raw || '').trim())) {
+    return true;
+  }
+  return (DEFAULT_ACDB_OPTIONS as readonly string[]).includes(normalized);
+};
+
+export const isAllowedDcdbOption = (
+  raw: unknown,
+  catalogOptions: string[] | undefined
+): boolean => {
+  const normalized = normalizeDcdbOption(raw);
+  if (!normalized) return true;
+  if (!catalogOptions?.length) return true;
+  if (catalogOptions.includes(normalized) || catalogOptions.includes(String(raw || '').trim())) {
+    return true;
+  }
+  return (DEFAULT_DCDB_OPTIONS as readonly string[]).includes(normalized);
+};

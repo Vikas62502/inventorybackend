@@ -2,6 +2,7 @@ import { DataTypes, Model, Optional } from 'sequelize';
 import sequelize from '../config/database';
 
 export type ApprovalOtpRecipient = 'kamlesh' | 'sunil' | 'hr';
+export type ApprovalOtpPurpose = 'approve' | 'file_login_unlock';
 
 interface ApprovalOtpAttributes {
   id: number;
@@ -9,12 +10,16 @@ interface ApprovalOtpAttributes {
   otp: string;
   recipientKey: ApprovalOtpRecipient;
   mobileNumber: string;
+  purpose: ApprovalOtpPurpose;
   expiresAt: Date;
   createdAt?: Date;
   updatedAt?: Date;
 }
 
-type ApprovalOtpCreation = Optional<ApprovalOtpAttributes, 'id' | 'createdAt' | 'updatedAt'>;
+type ApprovalOtpCreation = Optional<
+  ApprovalOtpAttributes,
+  'id' | 'purpose' | 'createdAt' | 'updatedAt'
+>;
 
 class ApprovalOtp
   extends Model<ApprovalOtpAttributes, ApprovalOtpCreation>
@@ -25,6 +30,7 @@ class ApprovalOtp
   public otp!: string;
   public recipientKey!: ApprovalOtpRecipient;
   public mobileNumber!: string;
+  public purpose!: ApprovalOtpPurpose;
   public expiresAt!: Date;
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
@@ -56,6 +62,12 @@ ApprovalOtp.init(
       allowNull: false,
       field: 'mobile_number'
     },
+    purpose: {
+      type: DataTypes.STRING(40),
+      allowNull: false,
+      defaultValue: 'approve',
+      field: 'purpose'
+    },
     expiresAt: {
       type: DataTypes.DATE,
       allowNull: false,
@@ -68,7 +80,7 @@ ApprovalOtp.init(
     timestamps: true,
     underscored: true,
     indexes: [
-      { fields: ['quotation_id'], unique: true },
+      { fields: ['quotation_id', 'purpose'], unique: true },
       { fields: ['expires_at'] }
     ]
   }

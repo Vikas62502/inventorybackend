@@ -1,5 +1,8 @@
 import { Op } from 'sequelize';
-import ApprovalOtp, { type ApprovalOtpRecipient } from '../../models/ApprovalOtp';
+import ApprovalOtp, {
+  type ApprovalOtpPurpose,
+  type ApprovalOtpRecipient
+} from '../../models/ApprovalOtp';
 import { Quotation, QuotationProduct } from '../../models/index-quotation';
 import {
   buildOtpContext,
@@ -29,14 +32,43 @@ const normalizeRecipient = (raw: unknown): ApprovalOtpRecipient => {
   return 'kamlesh';
 };
 
+/** approve | file_login_unlock (FE also sends otpPurpose alias). */
+export const normalizePurpose = (raw: unknown): ApprovalOtpPurpose => {
+  const p = String(raw || 'approve')
+    .trim()
+    .toLowerCase()
+    .replace(/[-\s]+/g, '_');
+  if (
+    p === 'file_login_unlock' ||
+    p === 'fileloginunlock' ||
+    p === 'unlock_file_login' ||
+    p === 'file_login'
+  ) {
+    return 'file_login_unlock';
+  }
+  return 'approve';
+};
+
+/** Same 2FA template; unlock uses a short context (approve keeps size/amt/set/phase). */
+const smsMessageContext = (
+  purpose: ApprovalOtpPurpose,
+  approveContext: string
+): string => {
+  if (purpose === 'file_login_unlock') return 'file login unlock';
+  return approveContext || 'quotation approval';
+};
+
 const generateFourDigitOtp = (): string => {
   const n = Math.floor(1000 + Math.random() * 9000);
   return String(n);
 };
 
-/** Drop expired rows and any existing OTP for this quotation (new OTP replaces old). */
-const clearQuotationOtps = async (quotationId: string): Promise<void> => {
-  await ApprovalOtp.destroy({ where: { quotationId } });
+/** Drop existing OTP for this quotation + purpose (new send replaces old). */
+const clearQuotationOtps = async (
+  quotationId: string,
+  purpose: ApprovalOtpPurpose
+): Promise<void> => {
+  await ApprovalOtp.destroy({ where: { quotationId, purpose } });
 };
 
 /** Periodic-style cleanup: erase expired OTPs. */
@@ -54,7 +86,8 @@ export type SendApprovalOtpResult = {
   recipientLabel: string;
   mobileNumber: string;
   expiresAt: string;
-  /** DLT message var (no OTP), e.g. "10kw of amt:178000 dcr 1-p" */
+  purpose: ApprovalOtpPurpose;
+  /** DLT message var (no OTP) */
   context: string;
   systemSize: string;
   amount: string;
@@ -110,10 +143,13 @@ const resolveOtpSmsPartsFromQuotation = async (quotationId: string) => {
 export const sendApprovalOtp = async (input: {
   quotationId: string;
   recipient?: string;
+  purpose?: string;
+  otpPurpose?: string;
 }): Promise<SendApprovalOtpResult> => {
   const quotationId = String(input.quotationId || '').trim();
   if (!quotationId) throw new Error('quotationId is required');
 
+  const purpose = normalizePurpose(input.purpose ?? input.otpPurpose);
   const smsParts = await resolveOtpSmsPartsFromQuotation(quotationId);
 
   const recipientKey = normalizeRecipient(input.recipient);
@@ -121,15 +157,15 @@ export const sendApprovalOtp = async (input: {
   const otp = generateFourDigitOtp();
   const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
-  // DLT message var: "10kw of amt:178000 dcr 1-p" — OTP is the second template var
-  const context = buildOtpContext({
+  const approveContext = buildOtpContext({
     systemSize: smsParts.systemSize,
     amount: smsParts.amount,
     systemSet: smsParts.systemSet,
     phase: smsParts.phase
   });
+  const context = smsMessageContext(purpose, approveContext);
 
-  await clearQuotationOtps(quotationId);
+  await clearQuotationOtps(quotationId, purpose);
   await purgeExpiredApprovalOtps();
 
   await ApprovalOtp.create({
@@ -137,6 +173,7 @@ export const sendApprovalOtp = async (input: {
     otp,
     recipientKey,
     mobileNumber: recipient.mobileNumber,
+    purpose,
     expiresAt
   });
 
@@ -149,6 +186,7 @@ export const sendApprovalOtp = async (input: {
     recipientLabel: recipient.label,
     mobileNumber: recipient.mobileNumber,
     expiresAt: expiresAt.toISOString(),
+    purpose,
     context,
     systemSize: smsParts.systemSize,
     amount: smsParts.amount,
@@ -160,6 +198,7 @@ export const sendApprovalOtp = async (input: {
 export type VerifyApprovalOtpResult = {
   quotationId: string;
   verified: true;
+  purpose: ApprovalOtpPurpose;
   /** Who received the OTP (for status timeline / approve audit). */
   recipientKey: ApprovalOtpRecipient;
   recipientLabel: string;
@@ -169,20 +208,23 @@ export type VerifyApprovalOtpResult = {
 export const verifyApprovalOtp = async (input: {
   quotationId: string;
   otp: string;
+  purpose?: string;
+  otpPurpose?: string;
 }): Promise<VerifyApprovalOtpResult> => {
   const quotationId = String(input.quotationId || '').trim();
   const otp = String(input.otp || '').trim();
+  const purpose = normalizePurpose(input.purpose ?? input.otpPurpose);
   if (!quotationId) throw new Error('quotationId is required');
   if (!/^\d{4}$/.test(otp)) throw new Error('OTP must be a 4-digit code');
 
   await purgeExpiredApprovalOtps();
 
-  const row = await ApprovalOtp.findOne({ where: { quotationId } });
+  const row = await ApprovalOtp.findOne({ where: { quotationId, purpose } });
   if (!row) {
     throw new Error('OTP not found or expired. Please send a new OTP.');
   }
   if (new Date(row.expiresAt).getTime() < Date.now()) {
-    await clearQuotationOtps(quotationId);
+    await clearQuotationOtps(quotationId, purpose);
     throw new Error('OTP expired. Please send a new OTP.');
   }
   if (row.otp !== otp) {
@@ -193,24 +235,28 @@ export const verifyApprovalOtp = async (input: {
   const recipient = APPROVAL_OTP_RECIPIENTS[recipientKey];
   const mobileNumber = row.mobileNumber || recipient.mobileNumber;
 
-  // Correct OTP → erase OTP row; stash verifier on quotation for approve → statusHistory
-  await clearQuotationOtps(quotationId);
-  try {
-    await Quotation.update(
-      {
-        approvalOtpVerifiedBy: recipientKey,
-        approvalOtpVerifiedAt: new Date()
-      } as any,
-      { where: { id: quotationId } }
-    );
-  } catch (err) {
-    // Columns may not exist yet on older DBs — approve body still carries recipient.
-    console.warn('Could not persist approvalOtpVerifiedBy (non-fatal)', err);
+  // Correct OTP → erase this purpose row only
+  await clearQuotationOtps(quotationId, purpose);
+
+  // Approve flow: stash verifier for statusHistory. Unlock: FE then PATCHes file-login.
+  if (purpose === 'approve') {
+    try {
+      await Quotation.update(
+        {
+          approvalOtpVerifiedBy: recipientKey,
+          approvalOtpVerifiedAt: new Date()
+        } as any,
+        { where: { id: quotationId } }
+      );
+    } catch (err) {
+      console.warn('Could not persist approvalOtpVerifiedBy (non-fatal)', err);
+    }
   }
 
   return {
     quotationId,
     verified: true,
+    purpose,
     recipientKey,
     recipientLabel: recipient.label,
     mobileNumber

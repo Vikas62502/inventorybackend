@@ -6,6 +6,7 @@
 
 import { Op } from 'sequelize';
 import { Quotation } from '../models/index-quotation';
+import { quotationLeadSourceApiFields } from './quotationLeadSource';
 
 export const resolveSourceQuotationId = (body: Record<string, unknown> | null | undefined): string => {
   if (!body) return '';
@@ -58,7 +59,10 @@ export const quotationCallingLeadApiFields = (row: Record<string, unknown> | nul
   const callingLeadId = (row?.callingLeadId ?? row?.calling_lead_id ?? null) as string | null;
   return {
     callingLeadId: callingLeadId || null,
-    calling_lead_id: callingLeadId || null
+    calling_lead_id: callingLeadId || null,
+    leadId: callingLeadId || null,
+    lead_id: callingLeadId || null,
+    ...quotationLeadSourceApiFields(row)
   };
 };
 

@@ -33,6 +33,7 @@ import {
   quotationProposalDateApiFields
 } from '../utils/quotationApiJson';
 import { quotationCallingLeadApiFields } from '../utils/quotationAdditionalCreate';
+import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
 import { emitRealtime, realtimeEvents } from '../utils/realtime';
 import { parseCityFilter, cityInFilterWhere } from '../utils/serviceCities';
 import {
@@ -395,14 +396,8 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
     const startDate = req.query.startDate as string;
     const endDate = req.query.endDate as string;
     const search = String(req.query.search || req.query.q || '').trim();
-    const includeMediaRaw = String(req.query.includeMedia || req.query.include_media || '').toLowerCase();
-    const includeMedia =
-      includeMediaRaw === 'true' ||
-      includeMediaRaw === '1' ||
-      operationalView === 'installer' ||
-      operationalView === 'metering' ||
-      operationalView === 'baldev' ||
-      scope === 'installer_queue';
+    // §86 / §CQ — honor FE includeMedia=false (do not force media for operational views).
+    const { includeMedia, includeVisits } = listQueryFromReq(req);
 
     const where: any = {};
 
@@ -597,7 +592,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       includeMedia
         ? batchLoadInstallationDocsByQuotationId(quotationIds)
         : Promise.resolve(new Map<string, any[]>()),
-      quotationIds.length
+      includeMedia && quotationIds.length
         ? QuotationDocument.findAll({
             where: { quotationId: { [Op.in]: quotationIds } },
             attributes: [
@@ -609,7 +604,8 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
             ]
           })
         : Promise.resolve([]),
-      includeMedia && quotationIds.length
+      // Location-only visit fetch when visits omitted but Address column still needed.
+      (includeMedia || includeVisits) && quotationIds.length
         ? Visit.findAll({
             where: { quotationId: { [Op.in]: quotationIds } },
             attributes: ['quotationId', 'location', 'visitDate', 'visitTime'],
@@ -631,9 +627,9 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       if (!customPanelsByQuotationId.has(qid)) customPanelsByQuotationId.set(qid, []);
       customPanelsByQuotationId.get(qid)!.push(panel);
     }
-    const finalConfirmationByQuotationId = await buildFinalConfirmationApiFieldsMany(
-      quotationDocRows as any[]
-    );
+    const finalConfirmationByQuotationId = includeMedia
+      ? await buildFinalConfirmationApiFieldsMany(quotationDocRows as any[])
+      : new Map<string, Record<string, unknown>>();
     const visitLocationByQuotationId = buildPrimaryVisitLocationByQuotationId(
       visitRows.map((v) =>
         typeof (v as any).toJSON === 'function' ? (v as any).toJSON() : v
@@ -778,7 +774,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
           const effectiveCashAmount =
             loanCashFields.cashAmount ??
             parseInrAmount((q as any).cashAmount ?? (q as any).cash_amount);
-          return {
+          const listRow = {
             id: q.id,
             dealerId: q.dealerId,
             dealer_id: q.dealerId,
@@ -884,20 +880,28 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
             solarMeterNo: (q as any).solarMeterNo || null,
             netMeterNo: (q as any).netMeterNo || null,
             ...meterDocumentFields,
-            ...(finalConfirmationByQuotationId.get(String(q.id)) || {}),
-            documents: {
-              ...(finalConfirmationByQuotationId.get(String(q.id)) || {}),
-              ...installationPayload.documents
-            },
-            installationDocuments: installationPayload.installationDocuments,
-            installationPhotoUrls: installationPayload.installationPhotoUrls,
-            installation_photo_urls: installationPayload.installationPhotoUrls,
-            siteCompletionImages: installationPayload.siteCompletionImages,
-            site_completion_images: installationPayload.siteCompletionImages,
-            ...installationPayload.installationFieldUrls,
+            ...(includeMedia ? finalConfirmationByQuotationId.get(String(q.id)) || {} : {}),
+            ...(includeMedia
+              ? {
+                  documents: {
+                    ...(finalConfirmationByQuotationId.get(String(q.id)) || {}),
+                    ...installationPayload.documents
+                  },
+                  installationDocuments: installationPayload.installationDocuments,
+                  installationPhotoUrls: installationPayload.installationPhotoUrls,
+                  installation_photo_urls: installationPayload.installationPhotoUrls,
+                  siteCompletionImages: installationPayload.siteCompletionImages,
+                  site_completion_images: installationPayload.siteCompletionImages,
+                  ...installationPayload.installationFieldUrls
+                }
+              : {}),
             ...quotationProposalDateApiFields(q),
             ...quotationCallingLeadApiFields(row)
           };
+          return stripHeavyListFields(listRow as Record<string, unknown>, {
+            includeMedia,
+            includeVisits
+          });
         })),
         pagination: {
           page,

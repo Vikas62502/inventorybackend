@@ -36,6 +36,10 @@ import {
   loadUploadBatchMapByIds
 } from '../utils/callingQueueSocialFields';
 import {
+  dedupeApprovedSyntheticsAgainstActions,
+  loadApprovedQuotationSyntheticActions
+} from '../utils/callingReportApprovedQuotations';
+import {
   plainSheetCallStatusText,
   resolveCallingSheetDecisionFields
 } from '../utils/callingSheetDecision';
@@ -2177,61 +2181,155 @@ const buildCallingActionsResponse = async (req: Request) => {
     };
   });
 
+  // §83 — merge approved/completed quotations as Connected / Approved rows
+  let mergedActionRows = actionRows;
+  let mergedTotal = total;
+  const connectionBlocksApproved = connection === 'not_connected';
+  if (!connectionBlocksApproved) {
+    try {
+      const dealerIdRaw =
+        req.query.dealerId ??
+        req.query.dealer_id ??
+        req.query.selectedDealerId ??
+        req.query.selected_dealer_id;
+      const dealerId = dealerIdRaw ? String(dealerIdRaw).trim() : '';
+      const search = req.query.search ? String(req.query.search).trim() : '';
+      const source = parseCallingSourceFilter(
+        req.query.source ?? req.query.sourceFilter ?? req.query.source_filter
+      );
+      const rawRange = String(req.query.range ?? req.query.dateRange ?? 'all')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
+      const rangeAliases: Record<string, CallingActionFilterRange> = {
+        day: 'daily',
+        today: 'daily',
+        daily: 'daily',
+        week: 'weekly',
+        weekly: 'weekly',
+        month: 'monthly',
+        monthly: 'monthly',
+        lastmonth: 'last_month',
+        last_month: 'last_month',
+        custom: 'custom',
+        all: 'all'
+      };
+      const requestedRange = rangeAliases[rawRange] || 'all';
+      const range: CallingActionFilterRange =
+        (CALLING_ACTION_FILTER_RANGES as readonly string[]).includes(requestedRange)
+          ? (requestedRange as CallingActionFilterRange)
+          : 'all';
+      const dateRange = req.query.dateRange ? String(req.query.dateRange).trim().toLowerCase() : '';
+      const startDate = parseReportDateQueryParam(
+        req.query.startDate ?? req.query.start_date ?? req.query.fromDate ?? req.query.from_date,
+        'start'
+      );
+      const endDate = parseReportDateQueryParam(
+        req.query.endDate ?? req.query.end_date ?? req.query.toDate ?? req.query.to_date,
+        'end'
+      );
+      const { rangeStart, rangeEnd } = resolveReportDateRange(range, dateRange, startDate, endDate);
+
+      const synthetics = await loadApprovedQuotationSyntheticActions({
+        dealerId: dealerId || undefined,
+        rangeStart,
+        rangeEnd,
+        search: search || undefined,
+        source,
+        limit: 2000
+      });
+      const deduped = dedupeApprovedSyntheticsAgainstActions(synthetics, actionRows);
+      if (deduped.length) {
+        mergedActionRows = [...actionRows, ...deduped].sort((a: any, b: any) => {
+          const aAt = new Date(a.actionAt || 0).getTime();
+          const bAt = new Date(b.actionAt || 0).getTime();
+          return bAt - aAt;
+        });
+        // Cap page payload; bump total so pagination reflects conversions.
+        if (mergedActionRows.length > limit) {
+          mergedActionRows = mergedActionRows.slice(0, limit);
+        }
+        mergedTotal = total + deduped.length;
+      }
+    } catch (approvedMergeError) {
+      logError('Approved quotation synthetic merge failed (non-fatal)', approvedMergeError, {
+        dealerId: req.query.dealerId
+      });
+    }
+  }
+
   const dealers = (allDealers as any[]).map((dealer) => ({
     dealerId: String(dealer.id),
     dealerName: `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim()
   }));
 
-  const dialledActions = filterDialledActions(actionRows);
+  const dialledActions = filterDialledActions(mergedActionRows);
   const connectedActions = dialledActions.filter((row: any) => classifyActionStage(row) === 'connected');
   const notConnectedActions = dialledActions.filter((row: any) => classifyActionStage(row) === 'not_connected');
 
+  // Recompute page summary when synthetics were added (keep full-summary path as-is).
+  const pageSummaryRows = wantsFullSummary
+    ? summarySourceRows
+    : mergedActionRows;
+  const mergedSummaryCounts = wantsFullSummary
+    ? summaryCounts
+    : buildCallingReportsCountSummary(
+        (pageSummaryRows as any[]).map((row) => ({
+          action: row.action,
+          statusLabel: row.statusLabel,
+          statusReason: row.statusReason,
+          statusText: row.statusText || row.statusLabel || row.statusReason,
+          callRemark: row.callRemark,
+          statusCategory: row.statusCategory
+        }))
+      );
+
   return {
     // Primary list key
-    actions: actionRows,
+    actions: mergedActionRows,
     // Compatibility aliases for different frontend integrations
-    callingActions: actionRows,
-    list: actionRows,
-    rows: actionRows,
-    items: actionRows,
-    logs: actionRows,
-    recentActions: actionRows,
-    actionHistory: actionRows,
+    callingActions: mergedActionRows,
+    list: mergedActionRows,
+    rows: mergedActionRows,
+    items: mergedActionRows,
+    logs: mergedActionRows,
+    recentActions: mergedActionRows,
+    actionHistory: mergedActionRows,
     dialledActions,
     connectedActions,
     notConnectedActions,
     summary: {
-      totalCalls: summaryCounts.totalCalls,
-      connected: summaryCounts.connected,
-      notConnected: summaryCounts.notConnected,
-      connectedInterested: summaryCounts.connectedInterested,
-      connectedNotInterested: summaryCounts.connectedNotInterested,
-      connectedFollowUp: summaryCounts.connectedFollowUp,
-      interested: summaryCounts.interested,
-      followUp: summaryCounts.followUp,
-      notInterested: summaryCounts.notInterested,
-      others: summaryCounts.others,
-      total: summaryCounts.total
+      totalCalls: mergedSummaryCounts.totalCalls,
+      connected: mergedSummaryCounts.connected,
+      notConnected: mergedSummaryCounts.notConnected,
+      connectedInterested: mergedSummaryCounts.connectedInterested,
+      connectedNotInterested: mergedSummaryCounts.connectedNotInterested,
+      connectedFollowUp: mergedSummaryCounts.connectedFollowUp,
+      interested: mergedSummaryCounts.interested,
+      followUp: mergedSummaryCounts.followUp,
+      notInterested: mergedSummaryCounts.notInterested,
+      others: mergedSummaryCounts.others,
+      total: mergedSummaryCounts.total
     },
     summaryCounts: {
-      interested: summaryCounts.interested,
-      follow_up: summaryCounts.followUp,
-      not_interested: summaryCounts.notInterested,
-      others: summaryCounts.others,
-      total: summaryCounts.total,
-      totalCalls: summaryCounts.totalCalls,
-      connected: summaryCounts.connected,
-      notConnected: summaryCounts.notConnected,
-      connectedInterested: summaryCounts.connectedInterested,
-      connectedNotInterested: summaryCounts.connectedNotInterested,
-      connectedFollowUp: summaryCounts.connectedFollowUp
+      interested: mergedSummaryCounts.interested,
+      follow_up: mergedSummaryCounts.followUp,
+      not_interested: mergedSummaryCounts.notInterested,
+      others: mergedSummaryCounts.others,
+      total: mergedSummaryCounts.total,
+      totalCalls: mergedSummaryCounts.totalCalls,
+      connected: mergedSummaryCounts.connected,
+      notConnected: mergedSummaryCounts.notConnected,
+      connectedInterested: mergedSummaryCounts.connectedInterested,
+      connectedNotInterested: mergedSummaryCounts.connectedNotInterested,
+      connectedFollowUp: mergedSummaryCounts.connectedFollowUp
     },
     dealers,
     pagination: {
       page,
       limit,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+      total: mergedTotal,
+      totalPages: Math.max(1, Math.ceil(mergedTotal / limit) || 1),
       hasNext: page < Math.ceil(total / limit),
       hasPrev: page > 1
     }
@@ -4425,6 +4523,211 @@ const resolveDealerIdForQueue = async (req: Request): Promise<string | null> => 
   });
 
   return dealer?.id || null;
+};
+
+const textOrNullBody = (value: unknown): string | null => {
+  const s = String(value ?? '').trim();
+  return s ? s : null;
+};
+
+/**
+ * Dealer walk-in / manual lead → assigned to JWT dealer with source_type=custom.
+ * FE: BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts · HANDOFF §82 · REQUIRED §CJ
+ */
+export const createDealerCustomCallingLead = async (req: Request, res: Response): Promise<void> => {
+  applyNoCacheHeaders(res);
+  try {
+    const dealerId = await resolveDealerIdForQueue(req);
+    if (!dealerId) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'AUTH_003', message: 'User not authenticated' }
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const name = String(body.name ?? body.customerName ?? body.customer_name ?? '').trim();
+    const mobile = normalizeMobile(body.mobile ?? body.phone ?? body.contact);
+    if (!name || !mobile) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VAL_001',
+          message: 'name and mobile are required'
+        }
+      });
+      return;
+    }
+
+    const kNumber = textOrNullBody(body.kNumber ?? body.k_number);
+    const city = textOrNullBody(body.city);
+    const state = textOrNullBody(body.state);
+    const address = textOrNullBody(body.address);
+    const customerNote = textOrNullBody(body.customerNote ?? body.customer_note ?? body.note);
+    const altMobile = normalizeMobile(body.altMobile ?? body.alt_mobile);
+    const email = textOrNullBody(body.email);
+
+    let leadPayload: Record<string, unknown> | null = null;
+
+    await sequelize.transaction(async (transaction) => {
+      const existingLead = await CallingLead.findOne({
+        where: {
+          [Op.or]: [{ mobileNormalized: mobile }, { mobile }]
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      });
+
+      if (existingLead) {
+        const latestAssignment = await DealerLeadAssignment.findOne({
+          where: {
+            [Op.and]: [{ leadId: existingLead.id }, LATEST_ASSIGNMENT_OWNERSHIP_CLAUSE]
+          },
+          transaction,
+          lock: transaction.LOCK.UPDATE
+        });
+
+        const sameDealer =
+          latestAssignment &&
+          String(latestAssignment.dealerId || '').trim() === String(dealerId).trim();
+        const openStatuses = new Set(['queued', 'assigned', 'active', 'in_progress', 'rescheduled']);
+        const isOpen =
+          sameDealer && openStatuses.has(String(latestAssignment?.status || '').toLowerCase());
+
+        if (sameDealer && isOpen && latestAssignment) {
+          // Idempotent: return the dealer's existing open lead for this mobile.
+          if (customerNote && !existingLead.customerNote) {
+            existingLead.customerNote = customerNote;
+            await existingLead.save({ transaction });
+          }
+          const batch = existingLead.batchId
+            ? await CallingLeadUploadBatch.findByPk(existingLead.batchId, {
+                attributes: ['id', 'fileName', 'sourceType', 'sourceSheetTab'],
+                transaction
+              })
+            : null;
+          leadPayload = {
+            ...(await buildCallingLeadQueuePayload(latestAssignment, transaction)),
+            ...buildDealerQueueSocialFields(existingLead, batch)
+          };
+          if (!leadPayload.sourceType && !leadPayload.source_type) {
+            leadPayload.sourceType = 'custom';
+            leadPayload.source_type = 'custom';
+          }
+          return;
+        }
+
+        const error: any = new Error('MOBILE_ALREADY_EXISTS');
+        error.code = 'LEAD_009';
+        error.status = 409;
+        throw error;
+      }
+
+      let assignedBy: string;
+      try {
+        assignedBy = await resolveAssignedByUserId(req, transaction);
+      } catch {
+        assignedBy = await resolveSystemAssignedByUserId(transaction);
+      }
+
+      const batchId = uuidv4();
+      await CallingLeadUploadBatch.create(
+        {
+          id: batchId,
+          fileName: 'dealer-custom',
+          uploadedBy: String(dealerId),
+          uploadedAt: new Date(),
+          rowCount: 1,
+          assignedDealers: [dealerId],
+          sourceType: 'custom'
+        },
+        { transaction }
+      );
+
+      const lead = await CallingLead.create(
+        {
+          id: uuidv4(),
+          batchId,
+          name,
+          mobile,
+          mobileNormalized: mobile,
+          altMobile: altMobile || null,
+          kNumber,
+          city,
+          state,
+          address,
+          customerNote,
+          email,
+          rawPayload: {
+            sourceType: 'custom',
+            source_type: 'custom',
+            createdByDealerId: dealerId
+          }
+        },
+        { transaction }
+      );
+
+      const assignment = await DealerLeadAssignment.create(
+        {
+          id: uuidv4(),
+          leadId: lead.id,
+          dealerId,
+          assignedBy,
+          assignedAt: new Date(),
+          status: 'assigned'
+        },
+        { transaction }
+      );
+
+      leadPayload = {
+        ...(await buildCallingLeadQueuePayload(assignment, transaction)),
+        ...buildDealerQueueSocialFields(lead, {
+          id: batchId,
+          fileName: 'dealer-custom',
+          sourceType: 'custom',
+          sourceSheetTab: null
+        })
+      };
+    });
+
+    const lead = leadPayload || {};
+    const data = { lead, currentLead: lead };
+    res.status(200).json({
+      success: true,
+      lead,
+      currentLead: lead,
+      data
+    });
+  } catch (error: any) {
+    if (error?.code === 'LEAD_009' || error?.message === 'MOBILE_ALREADY_EXISTS') {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'LEAD_009',
+          message: 'A lead with this mobile already exists'
+        }
+      });
+      return;
+    }
+    if (isUniqueConstraintError(error)) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'LEAD_009',
+          message: 'A lead with this mobile already exists'
+        }
+      });
+      return;
+    }
+    logError('createDealerCustomCallingLead failed', error, {
+      dealerId: req.dealer?.id
+    });
+    res.status(500).json({
+      success: false,
+      error: { code: 'SYS_001', message: 'Failed to create custom calling lead' }
+    });
+  }
 };
 
 export const getDealerCallingQueueCurrent = async (req: Request, res: Response): Promise<void> => {

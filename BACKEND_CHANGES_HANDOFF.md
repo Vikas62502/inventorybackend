@@ -129,6 +129,13 @@
 | 117 | High | Dealer Payments remaining must match Accounts (subtotal − discount − fees − paid) | **Done** | §90 / REQUIRED §CI / FE §76 / §CD / `BACKEND_DEALER_PAYMENTS_REMAINING.ts` |
 | 118 | High | Proposal PDF uses system Chrome (PUPPETEER_EXECUTABLE_PATH) | **Done** | §91 / REQUIRED §CJ / FE §77 / §CE / `BACKEND_PROPOSAL_PDF_CHROME.ts` |
 | 119 | High | Dealer create/revise is_current + restore-current | **Done** | §92 / REQUIRED §CK / FE §78 / §CF / `BACKEND_DEALER_CURRENT_QUOTATION.ts` |
+| 120 | High | File login unlock OTP — Already Login / Loggined → Not set / Pending | **Done** | §93 / REQUIRED §CL / FE §81 / §CI / `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` |
+| 121 | High | Dealer custom calling lead (walk-in / manual) | **Done** | §94 / REQUIRED §CM / FE §82 / §CJ / `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` |
+| 122 | High | Calling Reports include approved/completed quotations | **Done** | §95 / REQUIRED §CN / FE §83 / §CK / `BACKEND_CALLING_REPORTS_APPROVED.ts` |
+| 123 | High | Quotation Ad Source (social / normal) persist + filter | **Done** | §96 / REQUIRED §CO / FE §84 / §CL / `BACKEND_QUOTATION_AD_SOURCE.ts` |
+| 124 | High | ACDB/DCDB catalog Havells+Elmex / Elmex (+ Havells alias) | **Done** | §97 / REQUIRED §CP / FE §85 / §CN / `BACKEND_ACDB_DCDB_CATALOG.ts` |
+| 125 | High | Admin load performance — lean lists + pagination | **Done** | §98 / REQUIRED §CQ / FE §86 / §CQ / `BACKEND_ADMIN_LOAD_PERF.ts` |
+| 126 | High | Subvendor fileCostPerKw allow explicit 0 | **Done** | §99 / REQUIRED §CR / FE §87 / §CR / `BACKEND_FILE_COST_ZERO.ts` |
 
 **Deploy before QA:**
 
@@ -3932,4 +3939,67 @@ Loan / mix 400 only when none of them is INR > 0. Cash still stores subtotal. Pe
 - Echo `dealerId` / `dealer_id` as string; `dealer.name` for FE match
 
 Code: `controllers/quotationController.ts` → `getQuotations`.
+
+## 93. File login unlock OTP — Already Login / Loggined → Not set / Pending (**§CL**) — Dec 1 2026
+
+**Status: implemented** — REQUIRED **§CL** (FE notes **§81** / their **§CI**) · `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` · related `BACKEND_DEALER_FILE_LOGIN.ts`
+
+**FE labels (no API rename):** `already_login` → **Already Login**; `login_now` → **Loggined**; Not set / Pending for login unchanged.
+
+**Backend:**
+
+1. `approval_otps.purpose`: `approve` | `file_login_unlock` — unique `(quotation_id, purpose)`.
+2. `POST /api/approval-otp/send` + `/verify` accept `purpose` / `otpPurpose`.
+3. Verify must match purpose (approve OTP ≠ unlock OTP).
+4. Same 2FA SMS template; context **file login unlock** vs **quotation approval**.
+5. After verify, admin file-login PATCH (`resetFileLogin` or `pending_for_login`) works as today.
+6. Optional harden: require recent unlock verify before leaving Already Login / Loggined.
+
+**Copy-paste:** `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` · REQUIRED **§CL** · FE **§81** / **§CI**
+
+## 94. Dealer custom calling lead (**§CM**) — Dec 3 2026
+
+**Status: implemented** — REQUIRED **§CM** (FE notes **§82** / their **§CJ**) · `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts`
+
+`POST /api/dealers/me/calling-queue/custom-leads` (+ aliases `/calling-leads/custom`, `/leads/custom`, `/calling-queue/leads`):
+
+1. Body: `name` + `mobile` required; optional `kNumber`, `city`, `state`, `address`, `customerNote`
+2. Insert `calling_leads` + `dealer_lead_assignments` for JWT dealer (`status: assigned`)
+3. Batch `sourceType = custom` so queue / reports show Calling data (not Social)
+4. Return lead in same shape as calling-queue current/next; lead appears on GET current/next
+
+**Copy-paste:** `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` · REQUIRED **§CM** · FE **§82** / **§CJ**
+
+## 95. Calling Reports — approved / completed quotations (**§CN**) — Dec 4 2026
+
+**Status: implemented** — REQUIRED **§CN** (FE notes **§83** / their **§CK**) · `BACKEND_CALLING_REPORTS_APPROVED.ts`
+
+`GET /api/admin/calling-actions` (and HR alias) merges synthetic Connected/Approved rows for `status IN (approved, completed)` quotations in the same date/dealer/source/search window. Echoes `fromApprovedQuotation: true` + `quotationId`. Dedups against real actions by mobile+day.
+
+## 96. Quotation Ad Source — social vs normal (**§CO**) — Dec 4 2026
+
+**Status: implemented** — REQUIRED **§CO** (FE notes **§84** / their **§CL**) · `BACKEND_QUOTATION_AD_SOURCE.ts`
+
+Persist `quotations.lead_source` (`social` | `calling` | `custom` | `direct`) on create from calling lead. Echo `leadSource` / `sourceType` / `leadId`. Filter: `?adSource=social|normal|all`.
+
+## 97. ACDB / DCDB catalog — Havells+Elmex / Elmex (**§CP**) — Dec 4 2026
+
+**Status: implemented** — REQUIRED **§CP** (FE notes **§85** / their **§CN**) · `BACKEND_ACDB_DCDB_CATALOG.ts`
+
+Catalog defaults keep Havells+Elmex / Elmex. `validateProductSelection` aliases plain `Havells (1|3-Phase)` → ACDB Havells+Elmex / DCDB Elmex. Tata `As per the set` unchanged.
+
+## 98. Admin load performance — lean lists + pagination (**§CQ**) — Dec 4 2026
+
+**Status: implemented** — REQUIRED **§CQ** (FE notes **§86** / their **§CQ**) · `BACKEND_ADMIN_LOAD_PERF.ts` · related `BACKEND_LIST_FAST_PATH.ts`
+
+1. `includeMedia=false` / `includeVisits=false` on `GET /admin/quotations`, `/quotations`, installer/queue (shared `utils/listQueryFlags.ts`).
+2. Skip document joins + final-confirmation / installation photo payloads when media off; strip fat keys from list rows.
+3. Pagination always includes `total` + `totalPages`.
+4. `GET /admin/statistics` remains pre-aggregated (cached counts). Detail GET by id unchanged (full media).
+
+## 99. Subvendor File cost ₹/kW — allow explicit 0 (**§CR**) — Dec 4 2026
+
+**Status: implemented** — REQUIRED **§CR** (FE notes **§87** / their **§CR**) · `BACKEND_FILE_COST_ZERO.ts` · `utils/subvendorApi.ts`
+
+`roundFileCostPerKw`: missing/invalid → `1000`; **explicit `0` stays `0`** (never `n || 1000`). PATCH `{ fileCostPerKw: 0 }` persists; GET echoes `0`.
 

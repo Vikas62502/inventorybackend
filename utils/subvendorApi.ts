@@ -41,8 +41,17 @@ export const roundProfitRatio = (value: unknown): number => {
 
 export const DEFAULT_FILE_COST_PER_KW = 1000;
 
-/** File cost per kW in whole INR; missing / 0 / invalid → 1000. */
-export const roundFileCostPerKw = (value: unknown): number => roundInr(value) || DEFAULT_FILE_COST_PER_KW;
+/**
+ * File cost per kW in whole INR.
+ * Missing / empty / invalid → 1000 (create default).
+ * Explicit 0 is valid (no file charges).
+ */
+export const roundFileCostPerKw = (value: unknown): number => {
+  if (value === undefined || value === null || value === '') return DEFAULT_FILE_COST_PER_KW;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_FILE_COST_PER_KW;
+  return n;
+};
 
 type SubvendorRateFields = {
   profitRatio: number;

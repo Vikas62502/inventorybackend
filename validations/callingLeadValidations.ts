@@ -76,6 +76,25 @@ export const updateUploadDealerPoolSchema = z
   })
   .passthrough();
 
+/** Dealer walk-in / manual calling lead (HANDOFF §82 / REQUIRED §CJ). */
+export const createDealerCustomCallingLeadSchema = z
+  .object({
+    name: z.string().trim().min(1, 'name is required').max(150),
+    mobile: z.string().trim().min(8, 'mobile is required').max(20),
+    kNumber: z.string().trim().max(100).optional(),
+    k_number: z.string().trim().max(100).optional(),
+    city: z.string().trim().max(100).optional(),
+    state: z.string().trim().max(100).optional(),
+    address: z.string().trim().max(2000).optional(),
+    customerNote: z.string().trim().max(4000).optional(),
+    customer_note: z.string().trim().max(4000).optional(),
+    altMobile: z.string().trim().max(20).optional(),
+    email: z.string().trim().max(200).optional(),
+    sourceType: z.string().trim().max(40).optional(),
+    source_type: z.string().trim().max(40).optional()
+  })
+  .passthrough();
+
 const ALLOWED_STATUS_CATEGORIES = [
   'call_connectivity',
   'lead_validity',

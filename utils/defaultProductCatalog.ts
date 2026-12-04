@@ -117,18 +117,31 @@ export const DEFAULT_STRUCTURE_TYPES = [
   'Mono rail'
 ] as const;
 
+/** Brands offered on FE product form + pricing tables — must stay in sync with FE defaults. */
 export const DEFAULT_ACDB_OPTIONS = [
   'Havells+Elmex (1-Phase)',
   'Havells+Elmex (3-Phase)',
+  'Polycab (1-Phase)',
+  'Polycab (3-Phase)',
+  'L&T (1-Phase)',
+  'L&T (3-Phase)',
+  'HPL (1-Phase)',
+  'HPL (3-Phase)',
   'Crompton (1-Phase)',
-  'Crompton (3-Phase)'
+  'Crompton (3-Phase)',
 ] as const;
 
 export const DEFAULT_DCDB_OPTIONS = [
   'Elmex (1-Phase)',
   'Elmex (3-Phase)',
+  'Polycab (1-Phase)',
+  'Polycab (3-Phase)',
+  'L&T (1-Phase)',
+  'L&T (3-Phase)',
+  'HPL (1-Phase)',
+  'HPL (3-Phase)',
   'Crompton (1-Phase)',
-  'Crompton (3-Phase)'
+  'Crompton (3-Phase)',
 ] as const;
 
 export const normalizePanelSizeLabel = (size: unknown): string => {

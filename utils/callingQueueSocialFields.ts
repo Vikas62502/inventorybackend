@@ -29,8 +29,17 @@ export const buildDealerQueueSocialFields = (
 ): Record<string, unknown> => {
   if (!lead) return {};
 
+  const rawPayload =
+    lead.rawPayload && typeof lead.rawPayload === 'object'
+      ? (lead.rawPayload as Record<string, unknown>)
+      : null;
+  const rawSourceType = String(
+    rawPayload?.sourceType ?? rawPayload?.source_type ?? ''
+  ).trim();
   const sourceType =
-    String(batch?.sourceType || '').trim() || (lead.sheetSourceId ? 'google_sheet' : 'csv');
+    String(batch?.sourceType || '').trim() ||
+    rawSourceType ||
+    (lead.sheetSourceId ? 'google_sheet' : 'csv');
   const platform = String(lead.platform || '').trim().toLowerCase();
   const isSocial =
     sourceType === 'google_sheet' ||

@@ -11,6 +11,7 @@ import { rescheduleVisit, transferVisit } from '../controllers/visitController';
 import {
   getDealerCallingQueueCurrent,
   getDealerCallingQueueNext,
+  createDealerCustomCallingLead,
   claimDealerCallingLead,
   assignDealerCallingLead,
   patchDealerCallingLead,
@@ -24,7 +25,10 @@ import {
 import { authenticate, authorizeDealer } from '../middleware/authQuotation';
 import { validate } from '../middleware/validate';
 import { registerDealerSchema, updateDealerSchema } from '../validations/dealerValidations';
-import { dealerLeadActionSchema } from '../validations/callingLeadValidations';
+import {
+  createDealerCustomCallingLeadSchema,
+  dealerLeadActionSchema
+} from '../validations/callingLeadValidations';
 import { rescheduleVisitSchema } from '../validations/visitValidations';
 
 const router: Router = express.Router();
@@ -318,6 +322,27 @@ router.get('/me/calling-queue/actions', getDealerCallingActions);
 router.get('/me/calling-actions/dialled', getDealerDialledActions);
 router.get('/me/calling-actions/connected', getDealerConnectedActions);
 router.get('/me/calling-actions/not-connected', getDealerNotConnectedActions);
+// Custom / walk-in lead (must be before /:leadId routes) — HANDOFF §82 / REQUIRED §CJ
+router.post(
+  '/me/calling-queue/custom-leads',
+  validate(createDealerCustomCallingLeadSchema),
+  createDealerCustomCallingLead
+);
+router.post(
+  '/me/calling-leads/custom',
+  validate(createDealerCustomCallingLeadSchema),
+  createDealerCustomCallingLead
+);
+router.post(
+  '/me/leads/custom',
+  validate(createDealerCustomCallingLeadSchema),
+  createDealerCustomCallingLead
+);
+router.post(
+  '/me/calling-queue/leads',
+  validate(createDealerCustomCallingLeadSchema),
+  createDealerCustomCallingLead
+);
 router.post('/me/calling-queue/:leadId/claim', claimDealerCallingLead);
 router.post('/me/calling-queue/:leadId/assign', assignDealerCallingLead);
 router.patch('/me/calling-queue/:leadId', patchDealerCallingLead);

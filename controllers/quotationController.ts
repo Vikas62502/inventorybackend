@@ -78,6 +78,11 @@ import {
   resolveCallingLeadId,
   quotationCallingLeadApiFields
 } from '../utils/quotationAdditionalCreate';
+import {
+  normalizeQuotationLeadSource,
+  resolveLeadSourceForCallingLeadId
+} from '../utils/quotationLeadSource';
+import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
 import { persistQuotationSystemKw } from '../utils/persistQuotationSystemKw';
 import {
   mapInstallationDocumentsForApi,
@@ -135,7 +140,15 @@ import {
   isFinalConfirmationDocumentField,
   buildFinalConfirmationApiFields
 } from '../utils/finalConfirmationDocuments';
-import { isPanelSizeAllowed, isAllowedPanelBrandForCatalog, normalizeProductCatalog } from '../utils/productCatalogNormalize';
+import {
+  isPanelSizeAllowed,
+  isAllowedPanelBrandForCatalog,
+  isAllowedAcdbOption,
+  isAllowedDcdbOption,
+  normalizeAcdbOption,
+  normalizeDcdbOption,
+  normalizeProductCatalog
+} from '../utils/productCatalogNormalize';
 import {
   GI_STRUCTURE,
   isAllowedExtraStructureType,
@@ -361,10 +374,10 @@ const validateProductSelection = (products: any, catalog: any): { isValid: boole
   //   errors.push(`Invalid inverter size: ${products.inverterSize}`);
   // }
 
-  // Validate structure selection (Mono rail + HDGI always allowed; MS/Aluminum removed)
+  // Validate structure selection
   if (
     products.structureType &&
-    !isAllowedExtraStructureType(products.structureType) &&
+    !isMonoRealStructure(products.structureType) &&
     catalog.structures?.types?.length > 0 &&
     !catalog.structures.types.includes(products.structureType)
   ) {
@@ -417,24 +430,19 @@ const validateProductSelection = (products: any, catalog: any): { isValid: boole
     errors.push(`Invalid DC cable size: ${products.dcCableSize}`);
   }
 
-  // Validate ACDB / DCDB — allow empty / “As per the set” (PDF ≥20kW uses CT/BT client-side)
-  if (
-    products.acdb &&
-    !isAsPerTheSet(products.acdb) &&
-    catalog.acdb?.options?.length > 0 &&
-    !catalog.acdb.options.includes(products.acdb)
-  ) {
-    errors.push(`Invalid ACDB option: ${products.acdb}`);
+  // Validate ACDB / DCDB — allow empty / “As per the set”; alias plain Havells (§85)
+  if (products.acdb && !isAsPerTheSet(products.acdb)) {
+    products.acdb = normalizeAcdbOption(products.acdb);
+    if (catalog.acdb?.options?.length > 0 && !isAllowedAcdbOption(products.acdb, catalog.acdb.options)) {
+      errors.push(`Invalid ACDB option: ${products.acdb}`);
+    }
   }
 
-  // Validate DCDB selection
-  if (
-    products.dcdb &&
-    !isAsPerTheSet(products.dcdb) &&
-    catalog.dcdb?.options?.length > 0 &&
-    !catalog.dcdb.options.includes(products.dcdb)
-  ) {
-    errors.push(`Invalid DCDB option: ${products.dcdb}`);
+  if (products.dcdb && !isAsPerTheSet(products.dcdb)) {
+    products.dcdb = normalizeDcdbOption(products.dcdb);
+    if (catalog.dcdb?.options?.length > 0 && !isAllowedDcdbOption(products.dcdb, catalog.dcdb.options)) {
+      errors.push(`Invalid DCDB option: ${products.dcdb}`);
+    }
   }
 
   // Validate custom panels if systemType is 'customize'
@@ -816,10 +824,7 @@ const applySellingPricesForAgent = async (products: any): Promise<any> => {
   }
 
   let structurePrice = await resolveSellingPriceByName(products.structureType || products.structureSize);
-  if (
-    structurePrice === null &&
-    (isMonoRealStructure(products.structureType) || isHdgiStructure(products.structureType))
-  ) {
+  if (structurePrice === null && isMonoRealStructure(products.structureType)) {
     structurePrice = await resolveSellingPriceByName(GI_STRUCTURE);
   }
   if (structurePrice !== null) {
@@ -1033,6 +1038,14 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
     const allowAdditional = isAdditionalQuotationRequest(req.body as Record<string, unknown>);
     const sourceQuotationId = resolveSourceQuotationId(req.body as Record<string, unknown>);
     const callingLeadId = resolveCallingLeadId(req.body as Record<string, unknown>);
+    const bodyLeadSource = normalizeQuotationLeadSource(
+      (req.body as any)?.leadSource ??
+        (req.body as any)?.lead_source ??
+        (req.body as any)?.sourceType ??
+        (req.body as any)?.source_type
+    );
+    const leadSource =
+      bodyLeadSource || (await resolveLeadSourceForCallingLeadId(callingLeadId));
 
     if (allowAdditional && sourceQuotationId) {
       const sourceWhere: any = { id: sourceQuotationId };
@@ -1388,6 +1401,7 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
       paymentStatus: normalizedPaymentStatus,
       sourceQuotationId: sourceQuotationId || null,
       callingLeadId: callingLeadId || null,
+      leadSource,
       notes: quotationCreateNotes,
       isCurrent: true,
       validUntil
@@ -1589,6 +1603,8 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
       ? Math.min(Math.max(parseInt(limitParam, 10) || 20, 1), 1000)
       : 1000;
     const offset = limit ? (page - 1) * limit : undefined;
+    // §86 / §CQ — list GETs default includeMedia/includeVisits false
+    const { includeMedia, includeVisits } = listQueryFromReq(req);
     const status = req.query.status as string;
     const search = req.query.search as string;
     const startDate = req.query.startDate as string;
@@ -1727,6 +1743,29 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
     if (paymentStatus) {
       where.paymentStatus = paymentStatus;
     }
+    // §84 — Ad Source filter (social | normal | all)
+    const adSourceRaw = String(
+      req.query.adSource ?? req.query.ad_source ?? req.query.leadSource ?? req.query.lead_source ?? 'all'
+    )
+      .trim()
+      .toLowerCase();
+    if (adSourceRaw === 'social' || adSourceRaw === 'social_media' || adSourceRaw === 'ad') {
+      where.leadSource = 'social';
+    } else if (
+      adSourceRaw === 'normal' ||
+      adSourceRaw === 'calling' ||
+      adSourceRaw === 'calling_data'
+    ) {
+      where[Op.and] = [
+        ...(Array.isArray(where[Op.and]) ? where[Op.and] : []),
+        {
+          [Op.or]: [
+            { leadSource: { [Op.is]: null } },
+            { leadSource: { [Op.ne]: 'social' } }
+          ]
+        }
+      ];
+    }
     if (wantsReleasedInstallerList) {
       if (!where.status) where.status = 'approved';
       where[Op.and] = [
@@ -1761,11 +1800,15 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         required: false,
         separate: true
       },
-      {
-        model: QuotationDocument,
-        as: 'documents',
-        required: false
-      },
+      ...(includeMedia
+        ? [
+            {
+              model: QuotationDocument,
+              as: 'documents',
+              required: false
+            }
+          ]
+        : []),
       {
         model: Dealer,
         as: 'dealer',
@@ -1811,7 +1854,9 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
     const quotationIds = quotations.rows.map((q: any) => String(q.id));
     const [phaseMap, documentUrlByValue, meterUrlMap] = await Promise.all([
       fetchPaymentPhasesByQuotationIds(quotationIds),
-      prefetchQuotationDocumentSignedUrls(quotations.rows.map((q: any) => (q as any).documents)),
+      includeMedia
+        ? prefetchQuotationDocumentSignedUrls(quotations.rows.map((q: any) => (q as any).documents))
+        : Promise.resolve(new Map()),
       resolveBrowsableMediaUrlMap(
         quotations.rows.map((q: any) => (q as any).meterDocumentImageUrl),
         METER_DOC_PRESIGN_TTL_SECONDS
@@ -1822,11 +1867,13 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
       const customer = (q as any).customer;
       const products = (q as any).products;
       const dealer = (q as any).dealer;
-      const documents = (q as any).documents;
+      const documents = includeMedia ? (q as any).documents : null;
       const phaseRows = phaseMap.get(String(q.id)) || ((q as any).paymentPhases || []);
-      const resolvedDocuments = await resolveQuotationDocumentUrls(documents, {
-        urlByValue: documentUrlByValue
-      });
+      const resolvedDocuments = includeMedia
+        ? await resolveQuotationDocumentUrls(documents, {
+            urlByValue: documentUrlByValue
+          })
+        : {};
       
       // Calculate pricing if products exist
       const pricing = products 
@@ -1903,7 +1950,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         ? `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim() || null
         : null;
       const dealerIdOut = q.dealerId != null ? String(q.dealerId) : null;
-      return {
+      const listRow = {
         id: q.id,
         dealerId: dealerIdOut,
         dealer_id: dealerIdOut,
@@ -2001,16 +2048,20 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         solarMeterNo: (q as any).solarMeterNo || null,
         netMeterNo: (q as any).netMeterNo || null,
         ...meterDocumentFields,
-        installationDocuments: installationPayload.installationDocuments,
-        installationPhotoUrls: installationPayload.installationPhotoUrls,
-        installation_photo_urls: installationPayload.installationPhotoUrls,
-        siteCompletionImages: installationPayload.siteCompletionImages,
-        site_completion_images: installationPayload.siteCompletionImages,
-        documents: {
-          ...(resolvedDocuments || {}),
-          ...installationPayload.documents
-        },
-        ...installationPayload.installationFieldUrls,
+        ...(includeMedia
+          ? {
+              installationDocuments: installationPayload.installationDocuments,
+              installationPhotoUrls: installationPayload.installationPhotoUrls,
+              installation_photo_urls: installationPayload.installationPhotoUrls,
+              siteCompletionImages: installationPayload.siteCompletionImages,
+              site_completion_images: installationPayload.siteCompletionImages,
+              documents: {
+                ...(resolvedDocuments || {}),
+                ...installationPayload.documents
+              },
+              ...installationPayload.installationFieldUrls
+            }
+          : {}),
         phoneNumber: prefillPhoneNumber,
         phone_number: prefillPhoneNumber,
         emailId: prefillEmailId,
@@ -2044,6 +2095,10 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         ...quotationCurrentApiFields(row),
         ...quotationCallingLeadApiFields(row)
       };
+      return stripHeavyListFields(listRow as Record<string, unknown>, {
+        includeMedia,
+        includeVisits
+      });
     }));
 
     const pagination = {

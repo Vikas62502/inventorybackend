@@ -536,21 +536,40 @@ const ensureCreatedCallingAssignmentRemap = async (): Promise<void> => {
   }
 };
 
-/** Admin approve OTP (4-digit, 30 min TTL, one row per quotation). */
+/**
+ * Admin approve + file-login unlock OTP (4-digit, 30 min TTL).
+ * Unique (quotation_id, purpose) so approve | file_login_unlock can coexist.
+ */
 const ensureApprovalOtpsTable = async (): Promise<void> => {
   try {
     await sequelize.query(`
       CREATE TABLE IF NOT EXISTS approval_otps (
         id SERIAL PRIMARY KEY,
-        quotation_id VARCHAR(50) NOT NULL UNIQUE,
+        quotation_id VARCHAR(50) NOT NULL,
         otp VARCHAR(4) NOT NULL,
         recipient_key VARCHAR(20) NOT NULL,
         mobile_number VARCHAR(15) NOT NULL,
+        purpose VARCHAR(40) NOT NULL DEFAULT 'approve',
         expires_at TIMESTAMPTZ NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
+    await sequelize.query(
+      `ALTER TABLE approval_otps
+         ADD COLUMN IF NOT EXISTS purpose VARCHAR(40) NOT NULL DEFAULT 'approve';`
+    );
+    // Legacy UNIQUE(quotation_id) → composite (quotation_id, purpose)
+    await sequelize.query(
+      'ALTER TABLE approval_otps DROP CONSTRAINT IF EXISTS approval_otps_quotation_id_key;'
+    );
+    await sequelize.query(
+      'DROP INDEX IF EXISTS approval_otps_quotation_id_key;'
+    );
+    await sequelize.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS approval_otps_quotation_purpose_uidx
+         ON approval_otps (quotation_id, purpose);`
+    );
     await sequelize.query(
       'CREATE INDEX IF NOT EXISTS approval_otps_expires_at_idx ON approval_otps (expires_at);'
     );
@@ -572,6 +591,18 @@ const ensureApprovalOtpVerifiedColumns = async (): Promise<void> => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure approval OTP verified columns', { message });
+  }
+};
+
+/** §84 — Quotation Ad Source (social | calling | custom | direct). */
+const ensureQuotationLeadSourceColumn = async (): Promise<void> => {
+  try {
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS lead_source VARCHAR(32) NULL;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure quotations.lead_source column', { message });
   }
 };
 
@@ -658,6 +689,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureOldSheetSourcesDisabled();
     await ensureApprovalOtpsTable();
     await ensureApprovalOtpVerifiedColumns();
+    await ensureQuotationLeadSourceColumn();
     await ensureConsentEmailSentColumns();
     await ensureFileLoginDealerEditAccessColumn();
     await ensureLoanCashStatusColumns();

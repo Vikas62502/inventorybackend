@@ -3068,6 +3068,94 @@ Docker Alpine runner installs `chromium` and sets `PUPPETEER_EXECUTABLE_PATH=/us
 
 ---
 
+## §CL — File login unlock OTP (`purpose: file_login_unlock`) — Dec 1 2026
+
+**Status: implemented** — HANDOFF **§93** (FE notes **§81** / their **§CI**) · `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` · related `BACKEND_DEALER_FILE_LOGIN.ts`
+
+Admin File login: **Already Login** (`already_login`) / **Loggined** (`login_now`) → **Not set** / **Pending for login** requires OTP. Same send/verify endpoints as Approve; **purpose value changes**. Display labels are FE-only — do **not** rename API enums.
+
+### Must
+
+1. `approval_otps.purpose` (`approve` default | `file_login_unlock`); unique `(quotation_id, purpose)`.
+2. `POST /api/approval-otp/send` — accept `purpose` / `otpPurpose`; SMS context **file login unlock** vs **quotation approval** (same 2FA_AUTH template).
+3. `POST /api/approval-otp/verify` — match OTP **and** purpose; return `recipientKey` / `recipientLabel` / `purpose` (never OTP digits).
+4. Wrong purpose or wrong OTP → 400; expired → erase + 400.
+5. FE then PATCHes admin file-login (`resetFileLogin: true` or `pending_for_login`). Optional: require recent unlock verify server-side before that PATCH.
+
+### Done when
+
+- [x] purpose column + unique `(quotation_id, purpose)`
+- [x] send/verify accept `purpose` / `otpPurpose` and match on verify
+- [x] SMS context **file login unlock** for unlock purpose
+- [x] Admin unlock PATCH still works after FE verify (no API enum rename)
+
+**Copy-paste:** `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` · HANDOFF **§93** · FE **§81** / **§CI**
+
+---
+
+## §CM — Dealer custom calling lead — Dec 3 2026
+
+**Status: implemented** — HANDOFF **§94** (FE notes **§82** / their **§CJ**) · `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts`
+
+Dealer Calling Data can create a walk-in / manual lead and call it immediately.
+
+### Must
+
+1. `POST /api/dealers/me/calling-queue/custom-leads` — body `name`, `mobile` required; optional `kNumber`, `city`, `state`, `address`, `customerNote`.
+2. Assign to JWT dealer; `source_type = custom` (not social).
+3. Echo lead on GET calling-queue current/next.
+4. Aliases: `/calling-leads/custom`, `/leads/custom`, `/calling-queue/leads`.
+
+### Done when
+
+- [x] POST creates assigned `calling_leads` + assignment for JWT dealer
+- [x] `source_type = custom` (Calling data, not Social)
+- [x] Appears on GET current/next for that dealer
+
+**Copy-paste:** `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` · HANDOFF **§94** · FE **§82** / **§CJ**
+
+---
+
+## §CN — Calling Reports include approved quotations — Dec 4 2026
+
+**Status: implemented** — HANDOFF **§95** (FE notes **§83** / their **§CK**) · `BACKEND_CALLING_REPORTS_APPROVED.ts`
+
+Synthetic Connected/Approved rows on `GET /admin/calling-actions` for approved|completed quotations (`fromApprovedQuotation`, `quotationId`). Dedup by mobile+day.
+
+---
+
+## §CO — Quotation Ad Source (social vs normal) — Dec 4 2026
+
+**Status: implemented** — HANDOFF **§96** (FE notes **§84** / their **§CL**) · `BACKEND_QUOTATION_AD_SOURCE.ts`
+
+`quotations.lead_source` persisted on create; echoed as `leadSource` / `sourceType` / `leadId`. Filter `?adSource=social|normal|all`.
+
+---
+
+## §CP — ACDB/DCDB catalog Havells+Elmex / Elmex — Dec 4 2026
+
+**Status: implemented** — HANDOFF **§97** (FE notes **§85** / their **§CN**) · `BACKEND_ACDB_DCDB_CATALOG.ts`
+
+Keep catalog Havells+Elmex / Elmex; alias plain Havells in validation; Tata As per the set unchanged.
+
+---
+
+## §CQ — Admin load performance (lean lists) — Dec 4 2026
+
+**Status: implemented** — HANDOFF **§98** (FE notes **§86** / their **§CQ**) · `BACKEND_ADMIN_LOAD_PERF.ts` · `utils/listQueryFlags.ts`
+
+Honor `includeMedia=false` / `includeVisits=false` on list GETs; lean projection; always `pagination.total`/`totalPages`; `/admin/statistics` pre-aggregated.
+
+---
+
+## §CR — Subvendor fileCostPerKw allow 0 — Dec 4 2026
+
+**Status: implemented** — HANDOFF **§99** (FE notes **§87** / their **§CR**) · `BACKEND_FILE_COST_ZERO.ts` · `utils/subvendorApi.ts`
+
+Missing/invalid → 1000; explicit `0` persists and echoes as `0` (do not use `n || 1000`).
+
+---
+
 ## File index (May–June 2026 handoff)
 
 | Doc / code | Topics |
@@ -3083,4 +3171,14 @@ Docker Alpine runner installs `chromium` and sets `PUPPETEER_EXECUTABLE_PATH=/us
 | `BACKEND_DEALER_PAYMENTS_REMAINING.ts` | Dealer Payments remaining = Accounts (§CI / FE §76) |
 | `BACKEND_PROPOSAL_PDF_CHROME.ts` | Proposal PDF system Chrome (§CJ / FE §77) |
 | `BACKEND_DEALER_CURRENT_QUOTATION.ts` | Dealer is_current + restore (§CK / FE §78) |
+| `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` | File login unlock OTP (§CL / FE §81 / §CI) |
+| `BACKEND_DEALER_FILE_LOGIN.ts` | File login lock + unlock OTP pointer (§CL) |
+| `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` | Dealer custom calling lead (§CM / FE §82 / §CJ) |
+| `BACKEND_CALLING_REPORTS_APPROVED.ts` | Calling Reports approved QT rows (§CN / FE §83 / §CK) |
+| `BACKEND_QUOTATION_AD_SOURCE.ts` | Quotation Ad Source (§CO / FE §84 / §CL) |
+| `BACKEND_ACDB_DCDB_CATALOG.ts` | ACDB/DCDB Havells aliases (§CP / FE §85 / §CN) |
+| `BACKEND_ADMIN_LOAD_PERF.ts` | Admin lean lists (§CQ / FE §86) |
+| `BACKEND_LIST_FAST_PATH.ts` | includeMedia/includeVisits (§BW / FE §69) |
+| `utils/listQueryFlags.ts` | Shared list media/visit strip helpers |
+| `BACKEND_FILE_COST_ZERO.ts` | Subvendor fileCostPerKw allow 0 (§CR / FE §87) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

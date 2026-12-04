@@ -466,6 +466,13 @@ app.post('/api/send-approval-email', async (req: Request, res: Response) => {
  *                 type: string
  *                 enum: [kamlesh, sunil, hr]
  *                 default: kamlesh
+ *               purpose:
+ *                 type: string
+ *                 enum: [approve, file_login_unlock]
+ *                 default: approve
+ *               otpPurpose:
+ *                 type: string
+ *                 description: Alias of purpose (FE sends both)
  *     responses:
  *       200:
  *         description: OTP stored and SMS accepted
@@ -487,7 +494,9 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
     }
     const result = await sendApprovalOtp({
       quotationId,
-      recipient: String(body.recipient ?? body.to ?? 'kamlesh')
+      recipient: String(body.recipient ?? body.to ?? 'kamlesh'),
+      purpose: body.purpose != null ? String(body.purpose) : undefined,
+      otpPurpose: body.otpPurpose != null ? String(body.otpPurpose) : undefined
     });
     res.json({
       success: true,
@@ -497,7 +506,8 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
         recipient: result.recipientKey,
         recipientLabel: result.recipientLabel,
         mobileNumber: result.mobileNumber,
-        expiresAt: result.expiresAt
+        expiresAt: result.expiresAt,
+        purpose: result.purpose
       }
     });
   } catch (error) {
@@ -533,6 +543,13 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
  *               otp:
  *                 type: string
  *                 example: "4821"
+ *               purpose:
+ *                 type: string
+ *                 enum: [approve, file_login_unlock]
+ *                 default: approve
+ *               otpPurpose:
+ *                 type: string
+ *                 description: Alias of purpose
  *     responses:
  *       200:
  *         description: OTP verified and cleared
@@ -551,13 +568,19 @@ app.post('/api/approval-otp/verify', async (req: Request, res: Response) => {
       });
       return;
     }
-    const result = await verifyApprovalOtp({ quotationId, otp });
+    const result = await verifyApprovalOtp({
+      quotationId,
+      otp,
+      purpose: body.purpose != null ? String(body.purpose) : undefined,
+      otpPurpose: body.otpPurpose != null ? String(body.otpPurpose) : undefined
+    });
     res.json({
       success: true,
       message: 'OTP verified',
       data: {
         quotationId: result.quotationId,
         verified: true,
+        purpose: result.purpose,
         recipient: result.recipientKey,
         recipientKey: result.recipientKey,
         recipientLabel: result.recipientLabel,

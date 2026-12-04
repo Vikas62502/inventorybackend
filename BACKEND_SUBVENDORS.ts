@@ -70,7 +70,7 @@
  *          body: { kind, dealerId?, name?, contactName?, mobile?, email?, city?, category?, notes?,
  *                  profitRatio?, fileCostPerKw?, leaserPaid?, leaserRemaining? }   (snake_case accepted)
  *          profitRatio (§BE): percent 0–100, two decimals (roundProfitRatio); empty / invalid → 0.
- *          fileCostPerKw (§BJ): whole INR; missing / 0 / invalid → 1000 (roundFileCostPerKw).
+ *          fileCostPerKw (§BJ): whole INR; missing / invalid → 1000; explicit 0 kept (no file charges).
  *          leaserPaid / leaserRemaining (§BJ): whole INR, >= 0; POST default 0.
  *          PATCH only writes keys that are sent — omitted keys keep the stored value
  *          (parseSubvendorRateFields).
@@ -172,5 +172,5 @@ type Ledger = {
  *   6. §BE: POST { profitRatio: 12.345 } → 12.35; PATCH { notes } → still 12.35; PATCH { profitRatio: "" } → 0.
  *   7. §BJ: POST without new keys → fileCostPerKw 1000, leaser 0/0. PATCH { leaserPaid: 50000,
  *      leaser_remaining: 20000 } then PATCH { profitRatio: 10 } → leaser values kept.
- *      PATCH { fileCostPerKw: 0 } → 1000.
+ *      PATCH { fileCostPerKw: 0 } → 0 (explicit zero kept).
  */

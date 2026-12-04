@@ -14,6 +14,7 @@ import {
 } from '../constants/workflowQueues';
 import { toDateOnlyStringOrNull, quotationPaymentApiFields } from '../utils/quotationApiJson';
 import { collectApiFields, dueDateApiFields } from '../utils/quotationPaymentPhases';
+import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
 import { normalizePaymentModeInput } from '../utils/paymentMode';
 import { getInstallationTeamIdFromRequest } from '../utils/installationTeamRole';
 import {
@@ -291,21 +292,8 @@ const getWorkflowQueue = async (
 
     const allowedSortFields = new Set(['createdAt', 'approvedAt', 'installerApprovedAt', 'updatedAt']);
     const orderByField = allowedSortFields.has(sortBy) ? sortBy : 'createdAt';
-    const includeMediaRaw = String(req.query.includeMedia || req.query.include_media || '').toLowerCase();
-    const includeVisitsRaw = String(req.query.includeVisits || req.query.include_visits || '').toLowerCase();
-    // §7.5 — installer queue skips heavy media/visits unless opted in; metering/baldev keep media by default.
-    const includeMedia =
-      includeMediaRaw === 'true' || includeMediaRaw === '1'
-        ? true
-        : includeMediaRaw === 'false' || includeMediaRaw === '0'
-          ? false
-          : !releaseRequired;
-    const includeVisits =
-      includeVisitsRaw === 'true' || includeVisitsRaw === '1'
-        ? true
-        : includeVisitsRaw === 'false' || includeVisitsRaw === '0'
-          ? false
-          : includeMedia;
+    // §86 / §CQ — list default false (FE always sends includeMedia=false).
+    const { includeMedia, includeVisits } = listQueryFromReq(req);
 
     const includes: any[] = [
       { model: Dealer, as: 'dealer', attributes: ['id', 'firstName', 'lastName', 'username', 'email', 'mobile'] },
@@ -315,9 +303,11 @@ const getWorkflowQueue = async (
         attributes: ['id', 'firstName', 'lastName', 'mobile', 'email', 'streetAddress', 'city', 'state', 'pincode']
       },
       { model: QuotationProduct, as: 'products', required: false },
-      { model: CustomPanel, as: 'customPanels', required: false, separate: true },
-      // §M — Final confirmation preview fields for Baldev / Final process tabs.
-      {
+      { model: CustomPanel, as: 'customPanels', required: false, separate: true }
+    ];
+    // §M — Final confirmation only when media opted in.
+    if (includeMedia) {
+      includes.push({
         model: QuotationDocument,
         as: 'documents',
         required: false,
@@ -327,10 +317,7 @@ const getWorkflowQueue = async (
           'inverterWarrantyFile',
           'workCompletionWarrantyFile'
         ]
-      }
-    ];
-    // §7.5 — skip heavy media/visits on queue list critical path unless opted in.
-    if (includeMedia) {
+      });
       includes.push({
         model: QuotationInstallationDoc,
         as: 'installationDocs',
@@ -418,12 +405,14 @@ const getWorkflowQueue = async (
       }
     }
 
-    const finalConfirmationByQuotationId = await buildFinalConfirmationApiFieldsMany(
-      quotations.rows.map((q: any) => ({
-        quotationId: q.id,
-        ...(typeof q.documents?.toJSON === 'function' ? q.documents.toJSON() : q.documents || {})
-      }))
-    );
+    const finalConfirmationByQuotationId = includeMedia
+      ? await buildFinalConfirmationApiFieldsMany(
+          quotations.rows.map((q: any) => ({
+            quotationId: q.id,
+            ...(typeof q.documents?.toJSON === 'function' ? q.documents.toJSON() : q.documents || {})
+          }))
+        )
+      : new Map<string, Record<string, unknown>>();
     const meterRefByQuotationId = new Map<string, { ref: string | null; name: string | null }>();
     for (const q of quotations.rows as any[]) {
       const rawInstallationDocs = includeMedia
@@ -520,10 +509,11 @@ const getWorkflowQueue = async (
             meterMeta.ref ? meterUrlMap.get(meterMeta.ref) ?? null : null,
             meterMeta.name
           );
-          const finalConfirmationFields =
-            finalConfirmationByQuotationId.get(String(q.id)) ||
-            (await buildFinalConfirmationApiFields(q.documents));
-          return {
+          const finalConfirmationFields = includeMedia
+            ? finalConfirmationByQuotationId.get(String(q.id)) ||
+              (await buildFinalConfirmationApiFields(q.documents))
+            : {};
+          const listRow = {
             id: q.id,
             status: q.status,
             installationReadyForInstaller: Boolean(q.installationReadyForInstaller),
@@ -647,13 +637,17 @@ const getWorkflowQueue = async (
                 location: [q.customer.city, q.customer.state].filter(Boolean).join(', ') || null
               }
               : null,
-            visits,
+            ...(includeVisits
+              ? {
+                  visits,
+                  visitors: primaryVisit?.visitors || [],
+                  otherVisitors: primaryVisit?.assignedVisitors || [],
+                  assignedVisitors: primaryVisit?.assignedVisitors || []
+                }
+              : {}),
             location: primaryVisit?.location || null,
             visitLocation: primaryVisit?.visitLocation || null,
             locationLink: primaryVisit?.locationLink || null,
-            visitors: primaryVisit?.visitors || [],
-            otherVisitors: primaryVisit?.assignedVisitors || [],
-            assignedVisitors: primaryVisit?.assignedVisitors || [],
             products: mapInstallerProducts(q.products, q.customPanels || []),
             pricing: {
               subtotal: Number(q.subtotal || 0),
@@ -662,16 +656,20 @@ const getWorkflowQueue = async (
             },
             approvedAt: q.approvedAt || null,
             installerApprovedAt: q.installerApprovedAt || null,
-            documents: {
-              ...finalConfirmationFields,
-              ...installationPayload.documents
-            },
-            installationDocuments: installationPayload.installationDocuments,
-            installationPhotoUrls: installationPayload.installationPhotoUrls,
-            installation_photo_urls: installationPayload.installationPhotoUrls,
-            siteCompletionImages: installationPayload.siteCompletionImages,
-            site_completion_images: installationPayload.siteCompletionImages,
-            ...installationPayload.installationFieldUrls,
+            ...(includeMedia
+              ? {
+                  documents: {
+                    ...finalConfirmationFields,
+                    ...installationPayload.documents
+                  },
+                  installationDocuments: installationPayload.installationDocuments,
+                  installationPhotoUrls: installationPayload.installationPhotoUrls,
+                  installation_photo_urls: installationPayload.installationPhotoUrls,
+                  siteCompletionImages: installationPayload.siteCompletionImages,
+                  site_completion_images: installationPayload.siteCompletionImages,
+                  ...installationPayload.installationFieldUrls
+                }
+              : {}),
             createdAt: q.createdAt,
             validUntil: q.validUntil,
             // Nested alias for clients that read `row.quotation.*` (must echo team id for field-team portals).
@@ -698,6 +696,10 @@ const getWorkflowQueue = async (
               installation_scheduled_at: toDateOnlyStringOrNull(q.installationScheduledAt ?? (q as any).installation_scheduled_at)
             }
           };
+          return stripHeavyListFields(listRow as Record<string, unknown>, {
+            includeMedia,
+            includeVisits
+          });
         })),
         pagination: {
           page,

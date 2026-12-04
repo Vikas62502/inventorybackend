@@ -274,24 +274,12 @@ const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
           }
         ]
       : []),
-    (() => {
-      const structureType = normalizeStructureType(pick(p.structureType) || '') as string;
-      const structureSize = pick(p.structureSize) || '';
-      if (isHdgiStructure(structureType)) {
-        return {
-          component: 'Mounting Structure',
-          specification: 'As per the set',
-          brandModel: 'HDGI Structure',
-          qty: structureSize || 'As Required'
-        };
-      }
-      return {
-        component: 'Mounting Structure',
-        specification: structureType || 'Hot Dip Galvanized Structure',
-        brandModel: structureSize || 'As per the set',
-        qty: 'As Per BOM'
-      };
-    })(),
+    {
+      component: 'Mounting Structure',
+      specification: pick(p.structureType) || 'Hot Dip Galvanized Structure',
+      brandModel: pick(p.structureSize) || 'As per the set',
+      qty: 'As Per BOM'
+    },
     {
       component: 'DC Cables',
       specification: `${pick(p.dcCableSize) || '4mm²/6mm²'} DC Solar Cable`,
@@ -300,13 +288,7 @@ const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
     },
     {
       component: 'AC Cables',
-      specification: (() => {
-        const size = pick(p.acCableSize) || '';
-        if (size && !/^as per the set$/i.test(size) && !/^as per set$/i.test(size)) {
-          return `${size} AC Output Cables, ${phase}`;
-        }
-        return `AC Output Cables, ${phase}`;
-      })(),
+      specification: `AC Output Cables, ${phase}`,
       brandModel: pick(p.acCableBrand) || 'Polycab / Standard',
       qty: 'As Per BOM'
     },
@@ -318,7 +300,13 @@ const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
         : pick(p.acdb) || pick(p.dcdb)
           ? `${pick(p.acdb)} ${pick(p.dcdb)}`.trim()
           : 'Havells+Elmex / Elmex',
-      qty: '1 Set'
+      specification: (() => {
+        const size = pick(p.acCableSize) || '';
+        if (size && !/^as per the set$/i.test(size) && !/^as per set$/i.test(size)) {
+          return `${size} AC Output Cables, ${phase}`;
+        }
+        return `AC Output Cables, ${phase}`;
+      })(),
     },
     {
       component: 'Lightning Arrestor & Earthing',
