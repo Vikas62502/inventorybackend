@@ -83,7 +83,9 @@ export const stripHeavyListFields = <T extends Record<string, unknown>>(
   row: T | null | undefined,
   flags: ListQueryFlags
 ): T => {
-  if (!row || typeof row !== 'object') return row as T;
+  if (!row || typeof row !== 'object') {
+    return (row ?? ({} as T)) as T;
+  }
   if (!flags.includeMedia) {
     for (const key of LIST_MEDIA_OMIT_KEYS) {
       if (key in row) delete (row as Record<string, unknown>)[key];

@@ -151,8 +151,6 @@ import {
 } from '../utils/productCatalogNormalize';
 import {
   GI_STRUCTURE,
-  isAllowedExtraStructureType,
-  isHdgiStructure,
   isMonoRealStructure,
   normalizeStructureType,
 } from '../utils/structureType';

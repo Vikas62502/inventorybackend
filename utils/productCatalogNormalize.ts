@@ -13,7 +13,6 @@ import {
   DEFAULT_STRUCTURE_TYPES,
   normalizePanelSizeLabel
 } from './defaultProductCatalog';
-import { isRemovedStructureType } from './structureType';
 
 /** Catalog-safe aliases when DB still has legacy sizes. */
 export const panelSizeVariants = (value: unknown): string[] => {

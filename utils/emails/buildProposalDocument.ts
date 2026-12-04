@@ -15,7 +15,6 @@ import {
   PROPOSAL_VALIDITY_DAYS
 } from './proposalCompany';
 import { PDF_PANEL_RANGE_LABELS, type PdfPanelRangeKey } from '../quotationProductPdfDisplay';
-import { isHdgiStructure, normalizeStructureType } from '../structureType';
 
 export type ProposalPdfDocument = {
   quotationId: string;
@@ -186,7 +185,10 @@ const panelSpecText = (
   return `${size || '—'} Mono PERC Bifacial Technology, ${grade}`;
 };
 
-const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
+const buildSpecRows = (
+  p: Record<string, any>,
+  kwLabel: string
+): Array<{ component: string; specification: string; brandModel: string; qty: string }> => {
   const systemType = String(p.systemType || '').toLowerCase();
   const grade =
     systemType === 'dcr'
@@ -288,7 +290,13 @@ const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
     },
     {
       component: 'AC Cables',
-      specification: `AC Output Cables, ${phase}`,
+      specification: (() => {
+        const size = pick(p.acCableSize) || '';
+        if (size && !/^as per the set$/i.test(size) && !/^as per set$/i.test(size)) {
+          return `${size} AC Output Cables, ${phase}`;
+        }
+        return `AC Output Cables, ${phase}`;
+      })(),
       brandModel: pick(p.acCableBrand) || 'Polycab / Standard',
       qty: 'As Per BOM'
     },
@@ -300,13 +308,7 @@ const buildSpecRows = (p: Record<string, any>, kwLabel: string) => {
         : pick(p.acdb) || pick(p.dcdb)
           ? `${pick(p.acdb)} ${pick(p.dcdb)}`.trim()
           : 'Havells+Elmex / Elmex',
-      specification: (() => {
-        const size = pick(p.acCableSize) || '';
-        if (size && !/^as per the set$/i.test(size) && !/^as per set$/i.test(size)) {
-          return `${size} AC Output Cables, ${phase}`;
-        }
-        return `AC Output Cables, ${phase}`;
-      })(),
+      qty: '1 Set'
     },
     {
       component: 'Lightning Arrestor & Earthing',

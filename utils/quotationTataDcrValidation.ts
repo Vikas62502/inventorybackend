@@ -14,7 +14,7 @@ import {
   normalizeAcdbOption,
   normalizeDcdbOption
 } from './productCatalogNormalize';
-import { isAllowedExtraStructureType } from './structureType';
+import { isMonoRealStructure } from './structureType';
 
 export const TATA_DCR_ALLOWED_STRUCTURE_SIZES = [
   '3.1kW',

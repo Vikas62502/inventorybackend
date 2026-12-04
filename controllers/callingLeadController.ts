@@ -2182,7 +2182,7 @@ const buildCallingActionsResponse = async (req: Request) => {
   });
 
   // §83 — merge approved/completed quotations as Connected / Approved rows
-  let mergedActionRows = actionRows;
+  let mergedActionRows: any[] = actionRows;
   let mergedTotal = total;
   const connectionBlocksApproved = connection === 'not_connected';
   if (!connectionBlocksApproved) {
@@ -2238,7 +2238,7 @@ const buildCallingActionsResponse = async (req: Request) => {
         source,
         limit: 2000
       });
-      const deduped = dedupeApprovedSyntheticsAgainstActions(synthetics, actionRows);
+      const deduped = dedupeApprovedSyntheticsAgainstActions(synthetics, actionRows as any[]);
       if (deduped.length) {
         mergedActionRows = [...actionRows, ...deduped].sort((a: any, b: any) => {
           const aAt = new Date(a.actionAt || 0).getTime();
