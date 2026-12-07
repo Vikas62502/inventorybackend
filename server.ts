@@ -11,7 +11,24 @@ import { attachRealtimeServer, emitRealtime, realtimeEvents } from './utils/real
 import { startSheetAutoSyncCron } from './utils/sheetAutoSyncCron';
 import { startSheetWriteBackCron } from './utils/sheetWriteBackCron';
 import { sendSms } from './utils/otp/sms';
-import { sendApprovalOtp, verifyApprovalOtp } from './utils/otp/approvalOtp';
+import {
+  ApprovalOtpForbiddenError,
+  ApprovalOtpNotFoundError,
+  ApprovalOtpValidationError,
+  listApprovalOtpAssignees,
+  normalizePurpose,
+  parseAssigneeAccess,
+  sendApprovalOtp,
+  verifyApprovalOtp,
+  type OtpActor
+} from './utils/otp/approvalOtp';
+import {
+  authenticate as authenticateQuotation,
+  authorizeInstallerOrAdmin,
+  authorizeMeteringOrAdmin
+} from './middleware/authQuotation';
+import { assignmentVisitorIdsForRequest } from './utils/assignableVisitors';
+import { hasAdminPanelAccess } from './utils/userAccess';
 import { sendQuotationApprovalEmail, warmApprovalMailer } from './utils/emails/approvalemail';
 import { warmProposalPdfBrowser } from './utils/emails/generateProposalPdf';
 import Quotation from './models/Quotation';
@@ -441,6 +458,107 @@ app.post('/api/send-approval-email', async (req: Request, res: Response) => {
   }
 });
 
+/** Run express-style middlewares inline; resolves false if one already responded. */
+const runMiddlewares = async (
+  req: Request,
+  res: Response,
+  chain: Array<(req: Request, res: Response, next: NextFunction) => unknown>
+): Promise<boolean> => {
+  for (const mw of chain) {
+    let advanced = false;
+    await mw(req, res, () => {
+      advanced = true;
+    });
+    if (!advanced) return false;
+  }
+  return true;
+};
+
+/**
+ * §CU / §CV / §CW — purposes that carry a person-specific recipient need a login:
+ *   metering_step       → admin / Metering access
+ *   installation_submit → admin / Installation access
+ *   visit_action        → any authenticated user (caller must be the visit's visitor, or admin)
+ * approve / file_login_unlock stay open exactly as before.
+ * Returns false (and has already responded) when auth fails.
+ */
+const requireOtpPurposeAuth = (
+  purpose: ReturnType<typeof normalizePurpose>,
+  req: Request,
+  res: Response
+): Promise<boolean> => {
+  if (purpose === 'metering_step') {
+    return runMiddlewares(req, res, [authenticateQuotation, authorizeMeteringOrAdmin]);
+  }
+  if (purpose === 'installation_submit') {
+    return runMiddlewares(req, res, [authenticateQuotation, authorizeInstallerOrAdmin]);
+  }
+  if (purpose === 'visit_action') {
+    return runMiddlewares(req, res, [authenticateQuotation]);
+  }
+  return Promise.resolve(true);
+};
+
+const otpActorFromReq = (req: Request): OtpActor => ({
+  ids: assignmentVisitorIdsForRequest(req),
+  isAdmin: hasAdminPanelAccess(req)
+});
+
+const approvalOtpErrorStatus = (error: unknown, message: string): number => {
+  if (error instanceof ApprovalOtpValidationError) return 400;
+  if (error instanceof ApprovalOtpForbiddenError) return 403;
+  if (error instanceof ApprovalOtpNotFoundError) return 404;
+  return /not found/i.test(message) ? 404 : 400;
+};
+
+const sendAssignees = async (access: unknown, req: Request, res: Response): Promise<void> => {
+  try {
+    const accessKey = parseAssigneeAccess(access);
+    const ok = await runMiddlewares(
+      req,
+      res,
+      [authenticateQuotation, accessKey === 'installation' ? authorizeInstallerOrAdmin : authorizeMeteringOrAdmin]
+    );
+    if (!ok) return;
+    const assignees = await listApprovalOtpAssignees(accessKey);
+    res.json({ success: true, assignees, data: { assignees } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to load assignees';
+    if (error instanceof ApprovalOtpValidationError) {
+      res.status(400).json({ success: false, error: { code: 'VAL_001', message } });
+      return;
+    }
+    logger.error('List approval OTP assignees failed', { error: message });
+    res.status(500).json({ success: false, error: { code: 'SYS_001', message } });
+  }
+};
+
+/**
+ * @swagger
+ * /api/approval-otp/assignees:
+ *   get:
+ *     summary: Active users with an access checkbox + mobile (OTP recipients)
+ *     tags: [SMS]
+ *     parameters:
+ *       - in: query
+ *         name: access
+ *         required: true
+ *         schema: { type: string, enum: [installation, metering] }
+ *     responses:
+ *       200:
+ *         description: "{ success, assignees, data: { assignees: [{ id, username, firstName, lastName, mobile }] } }"
+ *       400:
+ *         description: Unknown access
+ */
+app.get('/api/approval-otp/assignees', (req: Request, res: Response) =>
+  sendAssignees(req.query.access, req, res)
+);
+
+/** Alias of /assignees?access=metering (§90). */
+app.get('/api/approval-otp/metering-assignees', (req: Request, res: Response) =>
+  sendAssignees('metering', req, res)
+);
+
 /**
  * @swagger
  * /api/approval-otp/send:
@@ -468,11 +586,21 @@ app.post('/api/send-approval-email', async (req: Request, res: Response) => {
  *                 default: kamlesh
  *               purpose:
  *                 type: string
- *                 enum: [approve, file_login_unlock]
+ *                 enum: [approve, file_login_unlock, metering_step, installation_submit, visit_action]
  *                 default: approve
+ *                 description: Unknown purposes return 400 (never default to approve)
  *               otpPurpose:
  *                 type: string
  *                 description: Alias of purpose (FE sends both)
+ *               recipientUserId:
+ *                 type: string
+ *                 description: Required with purpose=metering_step|installation_submit and recipient=assignee. Mobile is read from the DB, never from the request.
+ *               stepLabel:
+ *                 type: string
+ *                 description: Step name shown in the customer timeline (alias step_label), e.g. "Move to WCC Pending"
+ *               visitId:
+ *                 type: string
+ *                 description: Required with purpose=visit_action (recipient = the visit's visitor).
  *     responses:
  *       200:
  *         description: OTP stored and SMS accepted
@@ -484,7 +612,12 @@ app.post('/api/send-approval-email', async (req: Request, res: Response) => {
 app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
   try {
     const body = (req.body || {}) as Record<string, unknown>;
-    const quotationId = String(body.quotationId ?? body.quotation_id ?? '').trim();
+    const purpose = normalizePurpose(body.purpose ?? body.otpPurpose);
+    const visitId = String(body.visitId ?? body.visit_id ?? '').trim();
+    // visit_action may omit quotationId (FE falls back to the visit id).
+    const quotationId =
+      String(body.quotationId ?? body.quotation_id ?? '').trim() ||
+      (purpose === 'visit_action' ? visitId : '');
     if (!quotationId) {
       res.status(400).json({
         success: false,
@@ -492,9 +625,23 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
       });
       return;
     }
+    if (!(await requireOtpPurposeAuth(purpose, req, res))) return;
     const result = await sendApprovalOtp({
       quotationId,
+      visitId: visitId || undefined,
+      visitAction: body.visitAction != null ? String(body.visitAction) : undefined,
+      stepLabel:
+        body.stepLabel != null || body.step_label != null
+          ? String(body.stepLabel ?? body.step_label)
+          : undefined,
+      actor: otpActorFromReq(req),
       recipient: String(body.recipient ?? body.to ?? 'kamlesh'),
+      recipientUserId:
+        body.recipientUserId != null || body.recipient_user_id != null
+          ? String(body.recipientUserId ?? body.recipient_user_id)
+          : undefined,
+      recipientUsername:
+        body.recipientUsername != null ? String(body.recipientUsername) : undefined,
       purpose: body.purpose != null ? String(body.purpose) : undefined,
       otpPurpose: body.otpPurpose != null ? String(body.otpPurpose) : undefined
     });
@@ -504,6 +651,8 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
       data: {
         quotationId: result.quotationId,
         recipient: result.recipientKey,
+        recipientUserId: result.recipientUserId,
+        visitId: result.visitId,
         recipientLabel: result.recipientLabel,
         mobileNumber: result.mobileNumber,
         expiresAt: result.expiresAt,
@@ -512,9 +661,10 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to send approval OTP';
-    const notFound = /not found/i.test(message);
+    const status = approvalOtpErrorStatus(error, message);
+    const notFound = status === 404;
     logger.error('Send approval OTP failed', { error: message });
-    res.status(notFound ? 404 : 400).json({
+    res.status(status).json({
       success: false,
       error: { code: notFound ? 'RES_001' : 'VAL_001', message }
     });
@@ -545,7 +695,7 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
  *                 example: "4821"
  *               purpose:
  *                 type: string
- *                 enum: [approve, file_login_unlock]
+ *                 enum: [approve, file_login_unlock, metering_step, installation_submit, visit_action]
  *                 default: approve
  *               otpPurpose:
  *                 type: string
@@ -559,7 +709,11 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
 app.post('/api/approval-otp/verify', async (req: Request, res: Response) => {
   try {
     const body = (req.body || {}) as Record<string, unknown>;
-    const quotationId = String(body.quotationId ?? body.quotation_id ?? '').trim();
+    const verifyPurpose = normalizePurpose(body.purpose ?? body.otpPurpose);
+    const verifyVisitId = String(body.visitId ?? body.visit_id ?? '').trim();
+    const quotationId =
+      String(body.quotationId ?? body.quotation_id ?? '').trim() ||
+      (verifyPurpose === 'visit_action' ? verifyVisitId : '');
     const otp = String(body.otp ?? body.otpNumber ?? '').trim();
     if (!quotationId) {
       res.status(400).json({
@@ -568,8 +722,11 @@ app.post('/api/approval-otp/verify', async (req: Request, res: Response) => {
       });
       return;
     }
+    if (!(await requireOtpPurposeAuth(verifyPurpose, req, res))) return;
     const result = await verifyApprovalOtp({
       quotationId,
+      visitId: verifyVisitId || undefined,
+      actor: otpActorFromReq(req),
       otp,
       purpose: body.purpose != null ? String(body.purpose) : undefined,
       otpPurpose: body.otpPurpose != null ? String(body.otpPurpose) : undefined
@@ -583,6 +740,8 @@ app.post('/api/approval-otp/verify', async (req: Request, res: Response) => {
         purpose: result.purpose,
         recipient: result.recipientKey,
         recipientKey: result.recipientKey,
+        recipientUserId: result.recipientUserId,
+        visitId: result.visitId,
         recipientLabel: result.recipientLabel,
         mobileNumber: result.mobileNumber
       }
@@ -590,9 +749,11 @@ app.post('/api/approval-otp/verify', async (req: Request, res: Response) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to verify OTP';
     logger.error('Verify approval OTP failed', { error: message });
-    res.status(400).json({
+    const status =
+      error instanceof ApprovalOtpForbiddenError ? 403 : error instanceof ApprovalOtpNotFoundError ? 404 : 400;
+    res.status(status).json({
       success: false,
-      error: { code: 'VAL_OTP', message }
+      error: { code: status === 400 ? 'VAL_OTP' : status === 403 ? 'AUTH_004' : 'RES_001', message }
     });
   }
 });

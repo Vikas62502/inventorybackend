@@ -559,6 +559,10 @@ const ensureApprovalOtpsTable = async (): Promise<void> => {
       `ALTER TABLE approval_otps
          ADD COLUMN IF NOT EXISTS purpose VARCHAR(40) NOT NULL DEFAULT 'approve';`
     );
+    // §CU — who a metering_step OTP was sent to (audit / status timeline).
+    await sequelize.query(
+      'ALTER TABLE approval_otps ADD COLUMN IF NOT EXISTS recipient_user_id VARCHAR(64) NULL;'
+    );
     // Legacy UNIQUE(quotation_id) → composite (quotation_id, purpose)
     await sequelize.query(
       'ALTER TABLE approval_otps DROP CONSTRAINT IF EXISTS approval_otps_quotation_id_key;'
@@ -566,9 +570,35 @@ const ensureApprovalOtpsTable = async (): Promise<void> => {
     await sequelize.query(
       'DROP INDEX IF EXISTS approval_otps_quotation_id_key;'
     );
+    // §CX — step label of the pending OTP (copied into the verification history row on verify).
     await sequelize.query(
-      `CREATE UNIQUE INDEX IF NOT EXISTS approval_otps_quotation_purpose_uidx
-         ON approval_otps (quotation_id, purpose);`
+      'ALTER TABLE approval_otps ADD COLUMN IF NOT EXISTS step_label VARCHAR(160) NULL;'
+    );
+    // §93 / §CX — who verified the OTP at each step (customer timeline).
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS quotation_step_otp_verifications (
+        id BIGSERIAL PRIMARY KEY,
+        quotation_id VARCHAR(64) NOT NULL,
+        purpose VARCHAR(40) NOT NULL,
+        step_label VARCHAR(160) NOT NULL,
+        visit_id VARCHAR(64) NULL,
+        verified_by_user_id VARCHAR(64) NULL,
+        verified_by_label VARCHAR(160) NOT NULL,
+        verified_by_mobile VARCHAR(20) NULL,
+        verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS qsov_quotation_idx ON quotation_step_otp_verifications (quotation_id, verified_at);'
+    );
+    // §CV — visit_action is keyed per visit: unique (quotation_id, purpose, COALESCE(visit_id,'')).
+    await sequelize.query(
+      'ALTER TABLE approval_otps ADD COLUMN IF NOT EXISTS visit_id VARCHAR(64) NULL;'
+    );
+    await sequelize.query('DROP INDEX IF EXISTS approval_otps_quotation_purpose_uidx;');
+    await sequelize.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS approval_otps_quotation_purpose_visit_uidx
+         ON approval_otps (quotation_id, purpose, COALESCE(visit_id, ''));`
     );
     await sequelize.query(
       'CREATE INDEX IF NOT EXISTS approval_otps_expires_at_idx ON approval_otps (expires_at);'
@@ -588,9 +618,104 @@ const ensureApprovalOtpVerifiedColumns = async (): Promise<void> => {
     await sequelize.query(
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "approvalOtpVerifiedAt" TIMESTAMPTZ NULL;'
     );
+    // §CU — metering_step OTP audit (who verified the last forward metering step).
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "meteringOtpVerifiedByUserId" VARCHAR(64) NULL;'
+    );
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "meteringOtpVerifiedAt" TIMESTAMPTZ NULL;'
+    );
+    // §CW — installation_submit OTP audit.
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationOtpVerifiedByUserId" VARCHAR(64) NULL;'
+    );
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationOtpVerifiedAt" TIMESTAMPTZ NULL;'
+    );
+    // §CV — visit_action OTP audit.
+    await sequelize.query('ALTER TABLE visits ADD COLUMN IF NOT EXISTS "otpVerifiedBy" VARCHAR(64) NULL;');
+    await sequelize.query('ALTER TABLE visits ADD COLUMN IF NOT EXISTS "otpVerifiedAt" TIMESTAMPTZ NULL;');
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure approval OTP verified columns', { message });
+  }
+};
+
+/**
+ * §94 / §CY — Accounts → Expenses "Cost of site addition" (row per line, stage-level
+ * verification columns repeated per row). Stages: dealer | visitor | installation |
+ * metering | final_confirmation. Legacy quotations.extraExpensesJson is imported ONCE
+ * as `pending` installation rows (Accounts re-verifies; nothing is auto-approved).
+ */
+const ensureSiteAdditionExpensesTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS quotation_site_addition_expenses (
+        id VARCHAR(64) PRIMARY KEY,
+        quotation_id VARCHAR(50) NOT NULL,
+        stage TEXT NOT NULL,
+        description TEXT NOT NULL,
+        amount NUMERIC(12,2) NOT NULL CHECK (amount >= 0),
+        approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        source_status TEXT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(`
+      ALTER TABLE quotation_site_addition_expenses
+        DROP CONSTRAINT IF EXISTS quotation_site_addition_expenses_stage_check,
+        ADD CONSTRAINT quotation_site_addition_expenses_stage_check
+          CHECK (stage IN ('dealer','visitor','installation','metering','final_confirmation')),
+        ADD COLUMN IF NOT EXISTS verification TEXT NOT NULL DEFAULT 'pending',
+        ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT NULL,
+        ADD COLUMN IF NOT EXISTS submitted_by_label TEXT NULL,
+        ADD COLUMN IF NOT EXISTS submitted_by_role TEXT NULL,
+        ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS verified_by_user_id TEXT NULL,
+        ADD COLUMN IF NOT EXISTS verified_by_label TEXT NULL,
+        ADD COLUMN IF NOT EXISTS verify_remarks TEXT NULL;
+    `);
+    await sequelize.query(`
+      DO $$ BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'quotation_site_addition_expenses_verification_check'
+        ) THEN
+          ALTER TABLE quotation_site_addition_expenses
+            ADD CONSTRAINT quotation_site_addition_expenses_verification_check
+            CHECK (verification IN ('pending','approved','rejected'));
+        END IF;
+      END $$;
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS qsae_quotation_stage_idx ON quotation_site_addition_expenses (quotation_id, stage);'
+    );
+    // One-off import of legacy installation expenses (idempotent: skips quotations that already have rows).
+    await sequelize.query(`
+      INSERT INTO quotation_site_addition_expenses
+        (id, quotation_id, stage, description, amount, approved_at, source_status, created_at, verification, submitted_by_role)
+      SELECT md5(random()::text || clock_timestamp()::text || q.id || e.ord::text),
+             q.id,
+             'installation',
+             COALESCE(NULLIF(BTRIM(e.item->>'description'), ''), 'Expense'),
+             GREATEST(COALESCE((e.item->>'amount')::numeric, 0), 0),
+             COALESCE(q."installerActionAt", q."updatedAt", NOW()),
+             'legacy_import',
+             clock_timestamp(),
+             'pending',
+             'installer'
+        FROM quotations q
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(q."extraExpensesJson"::jsonb) = 'array' THEN q."extraExpensesJson"::jsonb ELSE '[]'::jsonb END
+        ) WITH ORDINALITY AS e(item, ord)
+       WHERE COALESCE((e.item->>'amount')::numeric, 0) > 0
+         AND NOT EXISTS (
+           SELECT 1 FROM quotation_site_addition_expenses x
+            WHERE x.quotation_id = q.id AND x.stage = 'installation'
+         );
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure quotation_site_addition_expenses table', { message });
   }
 };
 
@@ -689,6 +814,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureOldSheetSourcesDisabled();
     await ensureApprovalOtpsTable();
     await ensureApprovalOtpVerifiedColumns();
+    await ensureSiteAdditionExpensesTable();
     await ensureQuotationLeadSourceColumn();
     await ensureConsentEmailSentColumns();
     await ensureFileLoginDealerEditAccessColumn();

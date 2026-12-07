@@ -159,6 +159,13 @@ export const mapInstallationDocumentsForApi = async (
     installationFieldUrls[`${toSnakeCase(slot)}_url`] = urls[0] ?? null;
     installationFieldUrls[`${toSnakeCase(slot)}_urls`] = urls;
   }
+  // `piUpload` is also an image slot, so the loop above overwrote the PI fields with the
+  // (empty) slot list. Re-assert the real PI list (installer_pi docs + piUpload slot) so
+  // GET /quotations/:id and installer rows echo the files (§CX — "Preview only" bug).
+  installationFieldUrls.piUploadUrl = piUploadUrl;
+  installationFieldUrls.pi_upload_url = piUploadUrl;
+  installationFieldUrls.piUploadUrls = piUploadUrls;
+  installationFieldUrls.pi_upload_urls = piUploadUrls;
 
   const existingInstallationImageUrlsJson: Record<string, string[]> = {};
   for (const slot of INSTALLATION_IMAGE_SLOTS) {

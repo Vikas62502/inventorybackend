@@ -135,6 +135,39 @@ export const buildS3ObjectUrl = (key: string): string => {
 };
 
 /**
+ * Upload a buffer to an EXACT S3 key (no timestamp/folder munging). Returns the key.
+ * Used where the object path is part of the contract, e.g. quotations/{id}/pi/….
+ */
+export async function uploadBufferToS3Key(
+  fileBuffer: Buffer,
+  key: string,
+  originalFilename: string
+): Promise<string> {
+  try {
+    const contentType =
+      mime.lookup(path.extname(String(originalFilename || '')) || path.extname(key)) ||
+      'application/octet-stream';
+    const uploadParams: AWS.S3.PutObjectRequest = {
+      Bucket: BUCKET_NAME,
+      Key: key,
+      Body: fileBuffer,
+      ContentType: contentType,
+      // Open inline (new tab) for PDFs and images instead of forcing a download.
+      ContentDisposition: 'inline'
+    };
+    if (shouldUsePublicReadAcl) {
+      uploadParams.ACL = 'public-read';
+    }
+    const uploadResult = await getS3Client().upload(uploadParams).promise();
+    logInfo('✅ S3 Upload Successful (exact key)', { s3Key: uploadResult.Key, contentType });
+    return uploadResult.Key;
+  } catch (error) {
+    logError('❌ S3 Upload Failed (exact key)', error, { key });
+    throw error;
+  }
+}
+
+/**
  * Upload a file from disk to S3
  * @param filePath - Path to the file on disk
  * @param folder - Folder name in S3 (default: 'photos')

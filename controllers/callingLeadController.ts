@@ -3677,6 +3677,28 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
 
 const CALLABLE_QUEUE_STATUSES = ['queued', 'assigned', 'active', 'in_progress'] as const;
 
+const CLOSED_QUEUE_STATUSES = new Set(['completed', 'closed', 'done']);
+
+/** §89 / §CT — completed/closed/done, or rescheduled with a future follow-up, is not open. */
+const isAssignmentClosedForQueue = (
+  row: { status?: unknown; nextFollowUpAt?: Date | string | null },
+  now: Date = new Date()
+): boolean => {
+  const st = String(row?.status ?? '').trim().toLowerCase();
+  if (CLOSED_QUEUE_STATUSES.has(st)) return true;
+  if (st === 'rescheduled') {
+    const ms = row?.nextFollowUpAt ? new Date(row.nextFollowUpAt).getTime() : NaN;
+    return !(Number.isFinite(ms) && ms <= now.getTime());
+  }
+  return false;
+};
+
+const parseExcludeLeadId = (req: Request): string | null => {
+  const raw = req.query.excludeLeadId ?? req.query.exclude_lead_id;
+  const value = String(Array.isArray(raw) ? raw[0] : raw ?? '').trim();
+  return value || null;
+};
+
 /**
  * §15 — Harshita empty Current Lead fix:
  * If a lead is already assigned to THIS dealer, return it regardless of batch pool JSON.
@@ -3688,13 +3710,18 @@ const CALLABLE_QUEUE_STATUSES = ['queued', 'assigned', 'active', 'in_progress'] 
  *   3) other assigned / queued
  *   4) FIFO COALESCE(assignedAt, createdAt)
  */
-const findOpenAssignedLeadsForDealer = async (dealerId: string, limit = 500) => {
+const findOpenAssignedLeadsForDealer = async (
+  dealerId: string,
+  limit = 500,
+  excludeLeadId?: string | null
+) => {
   const now = new Date();
-  return DealerLeadAssignment.findAll({
+  const rows = await DealerLeadAssignment.findAll({
     where: {
       [Op.and]: [
         {
           dealerId,
+          ...(excludeLeadId ? { leadId: { [Op.ne]: excludeLeadId } } : {}),
           [Op.or]: [
             { status: { [Op.in]: [...CALLABLE_QUEUE_STATUSES] } },
             Sequelize.literal(
@@ -3737,6 +3764,8 @@ const findOpenAssignedLeadsForDealer = async (dealerId: string, limit = 500) => 
       ],
       limit
     });
+  // §89 / §CT — defensive: never surface closed or future-rescheduled rows as open.
+  return rows.filter((row: any) => !isAssignmentClosedForQueue(row, now));
 };
 
 const mapAssignmentRowsToQueueLeads = async (dealerId: string, rows: any[]) => {
@@ -3854,9 +3883,14 @@ const sortCallableQueueLeads = (queue: any[]): any[] => {
   });
 };
 
-const buildCallableQueue = async (dealerId: string, limit = 500, allocate = true) => {
+const buildCallableQueue = async (
+  dealerId: string,
+  limit = 500,
+  allocate = true,
+  excludeLeadId: string | null = null
+) => {
   // 1) Always surface leads already assigned to this dealer (no batch-pool eligibility filter).
-  let rows = await findOpenAssignedLeadsForDealer(dealerId, limit);
+  let rows = await findOpenAssignedLeadsForDealer(dealerId, limit, excludeLeadId);
 
   // 2) Claim from pool when empty, or pull social ahead of raw when Start Call not done (§AT).
   if (allocate) {
@@ -3873,7 +3907,7 @@ const buildCallableQueue = async (dealerId: string, limit = 500, allocate = true
       } catch (error) {
         logError('buildCallableQueue promote failed (non-fatal)', error, { dealerId });
       }
-      rows = await findOpenAssignedLeadsForDealer(dealerId, limit);
+      rows = await findOpenAssignedLeadsForDealer(dealerId, limit, excludeLeadId);
     }
   }
 
@@ -4348,9 +4382,10 @@ const resolveDealerQueueHead = (queue: any[]) => {
 const buildDealerQueueSnapshot = async (
   dealerId: string,
   recentActionsLimit = 1000,
-  options?: { allocate?: boolean }
+  options?: { allocate?: boolean; excludeLeadId?: string | null }
 ) => {
   const allocate = options?.allocate !== false;
+  const excludeLeadId = options?.excludeLeadId ? String(options.excludeLeadId) : null;
   const emptyCounts = { pendingCount: 0, queuedCount: 0, scheduledCount: 0, completedCount: 0 };
 
   let queue: any[] = [];
@@ -4359,7 +4394,7 @@ const buildDealerQueueSnapshot = async (
   let recentActions: any[] = [];
 
   const [queueResult, countsResult, scheduledResult, recentResult] = await Promise.allSettled([
-    buildCallableQueue(dealerId, 500, allocate),
+    buildCallableQueue(dealerId, 500, allocate, excludeLeadId),
     buildDealerQueueCounts(dealerId),
     buildScheduledLeads(dealerId),
     buildRecentActions(dealerId, recentActionsLimit)
@@ -4757,7 +4792,10 @@ export const getDealerCallingQueueCurrent = async (req: Request, res: Response):
 
     const debug = String(req.query.debug || '').toLowerCase() === 'true';
     // Prefer already-assigned leads; allocate from pool only if dealer has none.
-    const snapshot = await buildDealerQueueSnapshot(dealerId, recentActionsLimit, { allocate: true });
+    const snapshot = await buildDealerQueueSnapshot(dealerId, recentActionsLimit, {
+      allocate: true,
+      excludeLeadId: parseExcludeLeadId(req)
+    });
     let debugCounts = null;
     if (debug) {
       try {
@@ -4809,7 +4847,10 @@ export const getDealerCallingQueueNext = async (req: Request, res: Response): Pr
         : 1000;
 
     const debug = String(req.query.debug || '').toLowerCase() === 'true';
-    const snapshot = await buildDealerQueueSnapshot(dealerId, recentActionsLimit, { allocate: true });
+    const snapshot = await buildDealerQueueSnapshot(dealerId, recentActionsLimit, {
+      allocate: true,
+      excludeLeadId: parseExcludeLeadId(req)
+    });
     let debugCounts = null;
     if (debug) {
       try {
@@ -5036,6 +5077,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
 
     let updatedData: any = null;
     let persistedActionRow: any = null;
+    let submittedLead: any = null;
     await sequelize.transaction(async (transaction) => {
       await promoteQueuedLeadIfSlotAvailable(dealerId, DEFAULT_ACTIVE_LIMIT_PER_DEALER, transaction);
 
@@ -5235,6 +5277,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
           { transaction }
         );
         await assignment.reload({ transaction });
+        submittedLead = await buildCallingLeadQueuePayload(assignment, transaction);
         updatedData = withCallingRemarkApiAliases({
           leadId: assignment.leadId,
           status: historyAction,
@@ -5354,6 +5397,9 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
 
       await assignment.reload({ transaction });
 
+      // §89 / §CT — snapshot of the CLOSED lead (completed | rescheduled) for response `lead`.
+      submittedLead = await buildCallingLeadQueuePayload(assignment, transaction);
+
       // §15 — after complete OR reschedule, free the slot and allocate next FIFO lead.
       if (assignment.status === 'completed' || assignment.status === 'rescheduled') {
         await promoteQueuedLeadIfSlotAvailable(dealerId, DEFAULT_ACTIVE_LIMIT_PER_DEALER, transaction);
@@ -5397,12 +5443,27 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
         }
       });
     } else {
-      const snapshot = await buildDealerQueueSnapshot(dealerId, 1000);
+      // §89 / §CT — transaction committed (lead closed); pick a DIFFERENT open lead.
+      const snapshot = await buildDealerQueueSnapshot(dealerId, 1000, {
+        allocate: true,
+        excludeLeadId: leadId
+      });
+      const otherLead =
+        [snapshot.currentLead, snapshot.nextLead, snapshot.lead, ...(snapshot.queue || [])].find(
+          (row: any) => row && String(row.id ?? row.leadId) !== String(leadId)
+        ) || null;
       res.json({
         success: true,
+        lead: submittedLead,
+        nextLead: otherLead,
+        currentLead: otherLead,
+        counts: snapshot.counts,
         data: {
           ...updatedData,
           ...snapshot,
+          lead: submittedLead,
+          nextLead: otherLead,
+          currentLead: otherLead,
           // §AY — echo persisted action row so SPA can merge analytics without waiting on GET
           callingAction: persistedActionRow,
           actionRow: persistedActionRow,

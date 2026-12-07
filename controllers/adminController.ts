@@ -34,6 +34,13 @@ import {
 } from '../utils/quotationApiJson';
 import { quotationCallingLeadApiFields } from '../utils/quotationAdditionalCreate';
 import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
+import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
+import { buildSiteAdditionApiFields, loadSiteAdditionFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
+import {
+  loadStepOtpVerificationApiFields,
+  loadStepOtpVerificationsMap,
+  stepOtpVerificationApiFields
+} from '../utils/stepOtpVerifications';
 import { emitRealtime, realtimeEvents } from '../utils/realtime';
 import { parseCityFilter, cityInFilterWhere } from '../utils/serviceCities';
 import {
@@ -636,6 +643,12 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       )
     );
 
+    const [stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId] = await Promise.all([
+      loadStepOtpVerificationsMap(quotationIds),
+      loadPiUploadFieldsMap(quotationIds),
+      loadSiteAdditionFieldsMap(quotationIds)
+    ]);
+
     const phaseMap = new Map<string, any[]>();
     for (const phase of phaseRows as any[]) {
       const qid = String(phase.quotationId);
@@ -797,6 +810,9 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
             systemType: q.systemType,
             ...quotationPaymentApiFields(row),
             ...quotationAdminMetadataFields(row),
+            ...stepOtpVerificationApiFields(stepOtpByQuotationId.get(String(q.id))),
+            ...(piByQuotationId.get(String(q.id)) || piUploadApiFields([])),
+            ...(siteAdditionByQuotationId.get(String(q.id)) || buildSiteAdditionApiFields({})),
             ...amountFields,
             ...adminQuotationPricingNestedFields(amountFields),
             ...loanCashFields,
@@ -2379,6 +2395,8 @@ export const getAdminQuotationById = async (req: Request, res: Response): Promis
         ...productFields,
         ...quotationPaymentApiFields(row),
         ...quotationAdminMetadataFields(row),
+        ...(await loadStepOtpVerificationApiFields(String(quotation.id))),
+        ...(await loadSiteAdditionFields(String(quotation.id))),
         ...amountFields,
         ...loanCashFields,
         ...serializeSideRemainingApiFields({

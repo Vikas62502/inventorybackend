@@ -13,6 +13,7 @@ import {
   getQuotations,
   getQuotationCustomerByPhone,
   getQuotationById,
+  getQuotationStepOtpVerifications,
   updateQuotationDiscount,
   updateQuotationProducts,
   updateQuotationPricing,
@@ -38,6 +39,10 @@ import {
   isFinalConfirmationDocumentField
 } from '../utils/finalConfirmationDocuments';
 import { patchQuotationInstallationTeam } from '../controllers/installationTeamController';
+import {
+  submitSiteAdditionExpenses,
+  verifySiteAdditionExpenses
+} from '../controllers/siteAdditionExpenseController';
 import {
   getWorkflowHistory,
   meteringStatusUpdate,
@@ -732,6 +737,15 @@ router.get('/export', authorizeDealerAdminOrVisitor, downloadQuotationsExcel);
  *         description: Unauthorized
  */
 router.get('/:quotationId', authorizeDealerAdminOrVisitor, getQuotationById);
+/** §93 / §CX — who verified each step OTP (customer timeline). */
+router.get(
+  '/:quotationId/step-otp-verifications',
+  authorizeDealerAdminOrVisitor,
+  getQuotationStepOtpVerifications
+);
+/** §94 / §CY — site-addition expenses: submit (stage owner) → Accounts verify. Role checks live in the controller. */
+router.post('/:quotationId/site-addition-expenses', submitSiteAdditionExpenses);
+router.post('/:quotationId/site-addition-expenses/verify', verifySiteAdditionExpenses);
 
 /**
  * @swagger

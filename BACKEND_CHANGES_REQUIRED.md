@@ -3156,6 +3156,60 @@ Missing/invalid → 1000; explicit `0` persists and echoes as `0` (do not use `n
 
 ---
 
+## §CS — Calling Submit returns a different next lead — Dec 7 2026
+
+**Status: implemented** — HANDOFF **§100** (FE notes **§89** / their **§CT**) · `BACKEND_CALLING_SUBMIT_NEXT_LEAD.ts` · `controllers/callingLeadController.ts`
+
+PATCH action (non-`start`) closes the lead (`completed` / `rescheduled`+`nextFollowUpAt`) before picking the next; response `{ lead: submitted, nextLead: other|null, counts }`, `nextLead.id !== leadId`. GET `next`/`current` never return closed or future-rescheduled leads and honor `?excludeLeadId=`.
+
+---
+
+## §CT — Metering step OTP (`metering_step`) — Dec 7 2026
+
+**Status: implemented** (optional stage-endpoint gate not enforced) — HANDOFF **§101** (FE notes **§90** / their **§CU**) · `BACKEND_METERING_STEP_OTP.ts`
+
+New OTP purpose `metering_step`; unknown purposes → 400. Send to `recipient: "assignee"` + `recipientUserId` with the mobile taken from the DB. `GET /approval-otp/metering-assignees`. `approval_otps.recipient_user_id` stored and returned on verify.
+
+---
+
+## §CU — Visitor visit-action OTP (`visit_action`) — Dec 7 2026
+
+**Status: implemented** (optional gate not enforced) — HANDOFF **§102** (FE notes **§91** / their **§CV**) · `BACKEND_VISIT_ACTION_OTP.ts`
+
+Per-visit OTP (`approval_otps.visit_id`, unique `(quotation_id, purpose, visit_id)`) sent to the visit's visitor's mobile from the DB; caller must be that visitor or admin.
+
+---
+
+## §CV — Installation submit OTP + `/approval-otp/assignees` — Dec 7 2026
+
+**Status: implemented** (optional gate not enforced) — HANDOFF **§103** (FE notes **§92** / their **§CW**) · `BACKEND_INSTALLATION_SUBMIT_OTP.ts`
+
+`purpose: installation_submit` to an Installation-access assignee (mobile from DB). `GET /approval-otp/assignees?access=installation|metering`; `metering-assignees` kept as an alias.
+
+---
+
+## §CW — Step OTP timeline (who verified) — Dec 7 2026
+
+**Status: implemented** — HANDOFF **§104** (FE notes **§93** / their **§CX**) · `BACKEND_STEP_OTP_TIMELINE.ts`
+
+`approval_otps.step_label`; verify writes `quotation_step_otp_verifications`; `stepOtpVerifications[]` echoed on quotation detail / lists / workflow queues; `GET /quotations/:id/step-otp-verifications`.
+
+---
+
+## §CX — Account PI upload echo + permissions — Dec 7 2026
+
+**Status: implemented** — HANDOFF **§105** · `BACKEND_ACCOUNT_PI_UPLOAD.md`
+
+POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePiUploads=true` sets the exact list; Accounts-access users may upload/remove.
+
+## §CY — Site-addition expenses: stages + Accounts verification — Dec 7 2026
+
+**Status: implemented** — HANDOFF **§106** · `BACKEND_SITE_ADDITION_EXPENSES.ts`
+
+`POST /quotations/:id/site-addition-expenses` (dealer / visitor / installation / metering / final_confirmation; always saved pending) and `POST …/verify` (Accounts only); reads echo `siteAdditionExpenses`, `siteAdditionTotal` (approved only) and `siteAdditionPendingTotal`; stage approvals create pending rows; table + CHECK + verification columns migrated in bootstrap (legacy installation rows imported as pending).
+
+---
+
 ## File index (May–June 2026 handoff)
 
 | Doc / code | Topics |
@@ -3181,4 +3235,11 @@ Missing/invalid → 1000; explicit `0` persists and echoes as `0` (do not use `n
 | `BACKEND_LIST_FAST_PATH.ts` | includeMedia/includeVisits (§BW / FE §69) |
 | `utils/listQueryFlags.ts` | Shared list media/visit strip helpers |
 | `BACKEND_FILE_COST_ZERO.ts` | Subvendor fileCostPerKw allow 0 (§CR / FE §87) |
+| `BACKEND_CALLING_SUBMIT_NEXT_LEAD.ts` | Calling Submit next lead (§CS / FE §89 / §CT) |
+| `BACKEND_METERING_STEP_OTP.ts` | Metering step OTP (§CT / FE §90 / §CU) |
+| `BACKEND_VISIT_ACTION_OTP.ts` | Visitor visit-action OTP (§CU / FE §91 / §CV) |
+| `BACKEND_INSTALLATION_SUBMIT_OTP.ts` | Installation submit OTP + assignees (§CV / FE §92 / §CW) |
+| `BACKEND_STEP_OTP_TIMELINE.ts` | Step OTP timeline rows (§CW / FE §93 / §CX) |
+| `BACKEND_ACCOUNT_PI_UPLOAD.md` | Account PI upload echo + permissions (§CX) |
+| `BACKEND_SITE_ADDITION_EXPENSES.ts` | Site-addition expenses, 5 stages + Accounts verify (§CY / FE §94) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

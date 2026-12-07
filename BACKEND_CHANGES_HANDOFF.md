@@ -136,6 +136,13 @@
 | 124 | High | ACDB/DCDB catalog Havells+Elmex / Elmex (+ Havells alias) | **Done** | §97 / REQUIRED §CP / FE §85 / §CN / `BACKEND_ACDB_DCDB_CATALOG.ts` |
 | 125 | High | Admin load performance — lean lists + pagination | **Done** | §98 / REQUIRED §CQ / FE §86 / §CQ / `BACKEND_ADMIN_LOAD_PERF.ts` |
 | 126 | High | Subvendor fileCostPerKw allow explicit 0 | **Done** | §99 / REQUIRED §CR / FE §87 / §CR / `BACKEND_FILE_COST_ZERO.ts` |
+| 127 | High | Calling Submit returns a DIFFERENT next lead; queue excludes closed | **Done** | §100 / REQUIRED §CS / FE §89 / §CT / `BACKEND_CALLING_SUBMIT_NEXT_LEAD.ts` |
+| 128 | High | Metering step OTP (`metering_step`) to assigned person | **Done** (stage-endpoint gate optional, not enforced) | §101 / REQUIRED §CT / FE §90 / §CU / `BACKEND_METERING_STEP_OTP.ts` |
+| 129 | High | Visitor visit-action OTP (`visit_action`, per-visit key) | **Done** (stage gate optional, not enforced) | §102 / REQUIRED §CU / FE §91 / §CV / `BACKEND_VISIT_ACTION_OTP.ts` |
+| 130 | High | Installation submit OTP (`installation_submit`) + `GET /approval-otp/assignees` | **Done** (completion gate optional, not enforced) | §103 / REQUIRED §CV / FE §92 / §CW / `BACKEND_INSTALLATION_SUBMIT_OTP.ts` |
+| 131 | High | Step OTP timeline: store `stepLabel`, history table, echo `stepOtpVerifications[]` | **Done** | §104 / REQUIRED §CW / FE §93 / §CX / `BACKEND_STEP_OTP_TIMELINE.ts` |
+| 132 | High | Account PI upload: full list on POST + echo on quotation reads; wider write access | **Done** | §105 / REQUIRED §CX / `BACKEND_ACCOUNT_PI_UPLOAD.md` |
+| 133 | High | Site-addition expenses: dealer/visitor/installation/metering/final stages, submit + Accounts verify, echo, pending-only | **Done** | §106 / REQUIRED §CY / FE §94 / `BACKEND_SITE_ADDITION_EXPENSES.ts` |
 
 **Deploy before QA:**
 
@@ -4003,3 +4010,72 @@ Catalog defaults keep Havells+Elmex / Elmex. `validateProductSelection` aliases 
 
 `roundFileCostPerKw`: missing/invalid → `1000`; **explicit `0` stays `0`** (never `n || 1000`). PATCH `{ fileCostPerKw: 0 }` persists; GET echoes `0`.
 
+## 100. Calling Submit — close lead, return a DIFFERENT next lead (**§CS**) — Dec 7 2026
+
+**Status: implemented** — REQUIRED **§CS** (FE notes **§89** / their **§CT**) · `BACKEND_CALLING_SUBMIT_NEXT_LEAD.ts` · `controllers/callingLeadController.ts`
+
+- `PATCH /dealers/me/calling-queue/:leadId/action` (+ alias `/me/lead-queue/:leadId/action`), any action except `start`: assignment closed in the transaction first — `called` / `not_interested` → `completed`; `rescheduled` / `follow_up` (with `nextFollowUpAt`) → `rescheduled` + `next_follow_up_at`. Never left `in_progress`. `start` unchanged.
+- Response (root and `data`): `{ success, lead: <submitted lead>, nextLead: <other lead|null>, currentLead: <same as nextLead>, counts, queue, leads, pendingLeads, ... }`. The snapshot is built **after commit** with `excludeLeadId = leadId`, so `nextLead.id !== leadId` and the submitted lead is not in `queue/leads/pendingLeads`.
+- `GET /calling-queue/next|current` (+ `/lead-queue/*`): optional `?excludeLeadId=` (alias `exclude_lead_id`); `findOpenAssignedLeadsForDealer` additionally drops `completed|closed|done` and `rescheduled` with a future follow-up.
+- Note: `follow_up` without a `nextFollowUpAt` still completes (unchanged legacy rule).
+
+## 101. Metering step OTP sent to the assigned person (**§CT**) — Dec 7 2026
+
+**Status: implemented** (items 1–4; optional hardening 5 not enforced) — REQUIRED **§CT** (FE notes **§90** / their **§CU**) · `BACKEND_METERING_STEP_OTP.ts` · `utils/otp/approvalOtp.ts` · `server.ts` · `models/ApprovalOtp.ts`
+
+- `normalizePurpose`: `approve | file_login_unlock | metering_step`; **unknown purpose → 400** (no fallback to `approve`).
+- `POST /api/approval-otp/send` with `purpose: metering_step` requires `recipient: "assignee"` + `recipientUserId` (alias `recipient_user_id`; `recipientUsername` fallback). Recipient and mobile are resolved from the DB (Dealer / Visitor / AccountManager union with the Metering access key); client mobile is ignored. 400 if inactive / no Metering access / no valid 10-digit mobile. SMS context `metering step`. Metering purpose requires a JWT with admin/Metering access (same as `authorizeMeteringOrAdmin`).
+- `GET /api/approval-otp/metering-assignees` → `{ assignees, data: { assignees } }` (`id, username, firstName, lastName, mobile`); auth: admin / Metering access.
+- `approval_otps.recipient_user_id` (bootstrap migration) stored on send, returned on send + verify (`recipientUserId`, `recipientLabel`). Verify stamps `quotations."meteringOtpVerifiedByUserId"` / `"meteringOtpVerifiedAt"` (columns added in bootstrap).
+- `listQuotationAssignable` gained an `accessKey` option (default `quotation`).
+- Not done: gating forward metering stage endpoints on a recent verified OTP (the `meteringOtpVerifiedAt` stamp is ready for it).
+
+## 102. Visitor visit-action OTP (**§CU**) — Dec 7 2026
+
+**Status: implemented** (items 1–4; optional gate 5 not enforced) — REQUIRED **§CU** (FE notes **§91** / their **§CV**) · `BACKEND_VISIT_ACTION_OTP.ts` · `utils/otp/approvalOtp.ts` · `server.ts`
+
+- `purpose: "visit_action"` on `/approval-otp/send` + `/verify`, `visitId` (alias `visit_id`); `quotationId` optional (falls back to the visit id). Needs a login; caller must be a visitor assigned to the visit (JWT id matches an assignment) or an admin (→ first assignment) else **403**; unknown visit **404**.
+- Recipient = the visit's assigned visitor; mobile read from `visitors` (fallback `dealers`) — never from the request; 400 if no valid 10-digit mobile. SMS "visit action"; 30 min.
+- `approval_otps.visit_id` added; unique index is now `(quotation_id, purpose, COALESCE(visit_id,''))` (`approval_otps_quotation_purpose_visit_uidx`; old two-column index dropped). Verify looks up by `(purpose, visit_id)`, so an OTP for visit A cannot act on visit B. Verify stamps `visits."otpVerifiedBy"` / `"otpVerifiedAt"`.
+
+## 103. Installation submit OTP + generic assignees list (**§CV**) — Dec 7 2026
+
+**Status: implemented** (optional completion gate not enforced) — REQUIRED **§CV** (FE notes **§92** / their **§CW**) · `BACKEND_INSTALLATION_SUBMIT_OTP.ts`
+
+- `purpose: "installation_submit"`: same design as `metering_step` — `recipient: "assignee"` + `recipientUserId`, mobile from DB, 400 if inactive / no **Installation** access / no valid mobile. SMS "installation submit"; 30 min. Needs admin or Installation-access login. Verify stamps `quotations."installationOtpVerifiedByUserId"` / `"installationOtpVerifiedAt"`.
+- `GET /api/approval-otp/assignees?access=installation|metering` (unknown → 400; auth by section); `/approval-otp/metering-assignees` is now an alias.
+- Unknown purposes → 400 for all of: `approve | file_login_unlock | metering_step | installation_submit | visit_action`.
+- Not done: gating `/installer/quotations/:id/completion-documents`, the approve/partial-approve transitions, and the visitor visit endpoints on a recent verified OTP (stamps are in place).
+
+## 104. Customer timeline — who verified each step OTP (**§CW**) — Dec 7 2026
+
+**Status: implemented** — REQUIRED **§CW** (FE notes **§93** / their **§CX**) · `BACKEND_STEP_OTP_TIMELINE.ts` · `utils/stepOtpVerifications.ts` · `utils/otp/approvalOtp.ts`
+
+- `POST /approval-otp/send`: `stepLabel` (alias `step_label`; falls back to `visitAction`) stored in `approval_otps.step_label`.
+- `POST /approval-otp/verify` (`metering_step | installation_submit | visit_action`): inserts a `quotation_step_otp_verifications` row (quotation_id, purpose, step_label, visit_id, verified_by_user_id / _label / _mobile from the OTP recipient in the DB, `verified_at`). Response already returns `recipientLabel` + `mobileNumber`. Table + index created in bootstrap (applied).
+- `stepOtpVerifications: [{ id, purpose, stepLabel, at, byLabel, byMobile, byUserId, visitId }]` (+ `step_otp_verifications`), oldest → newest, on: `GET /quotations` list, `GET /quotations/:id`, `GET /admin/quotations` list, admin quotation detail, and the workflow queues (installer / metering / baldev rows). Lists use one batched query per page.
+- `GET /quotations/:id/step-otp-verifications` also available (same auth as detail; a dealer can only read their own quotations).
+- Not done (optional #4): the extra `statusHistory` row — skipped on purpose because status readers use the history to derive state.
+
+## 105. Account Management PI upload — echo + permissions (**§CX**) — Dec 7 2026
+
+**Status: implemented** — REQUIRED **§CX** · `BACKEND_ACCOUNT_PI_UPLOAD.md` ("Update — Dec 7 2026") · `controllers/quotationController.ts` (`uploadAccountPiDocuments`) · `utils/accountPiUploads.ts`
+
+Full `piUploadUrls` list (real http(s) URLs) on the POST response; `piUploadUrls` / `piUploadUrl` echoed on `GET /quotations` (+ AM list), `GET /quotations/:id` and the admin list (one batched query per page, not media-stripped); `replacePiUploads=true` with no files = exact `existingPiUploadUrlsJson`, `blob:` ignored; writers = account-management / hr / Accounts-access / admin (no 403 for those). Vendor cost / profit are not stored by the backend.
+- **(2) S3 layout:** PI objects now live at `quotations/{QT-id}/pi/{timestamp}-{uuid8}-{sanitized-name}.{ext}` (`utils/s3Service.ts` → `uploadBufferToS3Key`, `buildQuotationPiS3Key`); links are presigned on every read and opened inline; removed files are deleted from S3 after the DB commit. Original name kept in `metadata.originalName`.
+- **(3) Bug fix:** `GET /quotations/:id` returned empty `piUploadUrls` (the `piUpload` image-slot loop in `utils/installationDocumentsApi.ts` overwrote the PI fields). Fixed and verified; this was the "Preview only" cause.
+
+---
+
+## 106. Site-addition expenses — 5 stages, Accounts verification (**§CY**) — Dec 7 2026
+
+**Status: implemented** — REQUIRED **§CY** (FE notes **§94**) · `BACKEND_SITE_ADDITION_EXPENSES.ts` ("UPDATE Dec 7 2026 (2)") · `utils/siteAdditionExpenses.ts` · `controllers/siteAdditionExpenseController.ts`
+
+Stages: `dealer | visitor | installation | metering | final_confirmation`. Every submission is saved **pending**; only Accounts-approved stages count toward `siteAdditionTotal` (Cost of site / vendor).
+
+- **Submit** `POST /quotations/:id/site-addition-expenses` `{stage, lines:[{description,amount}], total?, submittedByLabel?, submittedByRole?}` — replaces the stage's lines. Same lines → earlier approve/reject kept (`changed:false`); changed lines → `pending`; empty lines clear the stage. Submitter id/label/role come from the **login token** (body labels ignored); `total` is recomputed server-side. Per-stage access: dealer = own quotation; visitor = quotation on one of the caller's assigned visits; installation / metering / final_confirmation = that section's access (installation team role too); admin = any stage. Otherwise **403**.
+- **Verify** `POST /quotations/:id/site-addition-expenses/verify` `{stage, decision:"approved"|"rejected", remarks?}` — `account-management`, `hr`, Accounts access or admin only (else **403**); stores decision, time, who, remarks; **404** when the stage has no rows; **400** on bad stage/decision.
+- **Echo** (`GET /quotations`, `GET /quotations/:id`, admin list + detail, visitor assigned-visits (`visit.quotation`), installer/metering/final queue rows, installation upload response): `siteAdditionExpenses{stage:{lines,total,approvedAt(=submitted time),verification,submittedByLabel,submittedByRole,verifiedAt,verifiedByLabel,verifyRemarks}}`, `siteAdditionTotal` (approved only), `siteAdditionPendingTotal` (+ snake_case). Legacy `extraExpenses` / `extraExpensesTotal` = the installation stage with its stored status. One batched query per page.
+- **Stage approvals create PENDING rows:** installer upload (`extraExpensesJson`), metering `approve | send_to_mco | mark_completed` (`meteringExtraExpensesJson` / `metering_extra_expenses_json`), final approve (`finalConfirmationExtraExpensesJson` / `final_confirmation_extra_expenses_json`, accepted by `baldevDecisionSchema`). Nothing is auto-approved.
+- **DB:** `quotation_site_addition_expenses` created in `config/sequelizeBootstrap.ts` with the 5-stage CHECK + `verification`, `submitted_by_*`, `verified_*`, `verify_remarks`; index `(quotation_id, stage)`. **Existing rows decision:** legacy `quotations.extraExpensesJson` lines are imported once as `installation` / **pending** (Accounts re-verifies; matches the FE treating old browser rows as pending).
+- Verified against dev with minted JWTs: submit → pending, other-stage 403, other dealer 403, dealer verify 403, admin approve → totals move pending→approved, unchanged resubmit keeps decision, changed resubmit resets, empty stage verify 404 (test rows removed).

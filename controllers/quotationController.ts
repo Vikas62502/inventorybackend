@@ -21,7 +21,7 @@ import {
   persistableMediaReference,
   resolveBrowsableMediaUrlMap,
   resolveBrowsableMediaUrls,
-  uploadFileToS3FromBuffer
+  uploadBufferToS3Key
 } from '../utils/s3Service';
 import {
   normalizePaymentModeInput,
@@ -54,6 +54,13 @@ import {
   quotationProposalDateApiFields,
   touchQuotationProposalValidity
 } from '../utils/quotationApiJson';
+import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
+import { buildSiteAdditionApiFields, loadSiteAdditionFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
+import {
+  loadStepOtpVerificationApiFields,
+  loadStepOtpVerificationsMap,
+  stepOtpVerificationApiFields
+} from '../utils/stepOtpVerifications';
 import {
   parseOptionalFinalSettlementRemarks,
   readFinalSettlementRemarksFromRow
@@ -1850,7 +1857,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
     }
 
     const quotationIds = quotations.rows.map((q: any) => String(q.id));
-    const [phaseMap, documentUrlByValue, meterUrlMap] = await Promise.all([
+    const [phaseMap, documentUrlByValue, meterUrlMap, stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId] = await Promise.all([
       fetchPaymentPhasesByQuotationIds(quotationIds),
       includeMedia
         ? prefetchQuotationDocumentSignedUrls(quotations.rows.map((q: any) => (q as any).documents))
@@ -1858,7 +1865,10 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
       resolveBrowsableMediaUrlMap(
         quotations.rows.map((q: any) => (q as any).meterDocumentImageUrl),
         METER_DOC_PRESIGN_TTL_SECONDS
-      )
+      ),
+      loadStepOtpVerificationsMap(quotationIds),
+      loadPiUploadFieldsMap(quotationIds),
+      loadSiteAdditionFieldsMap(quotationIds)
     ]);
 
     const formattedQuotations = await Promise.all(quotations.rows.map(async q => {
@@ -1991,6 +2001,10 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         systemType: q.systemType,
         ...quotationPaymentApiFields(row),
         ...quotationAdminMetadataFields(row),
+        ...stepOtpVerificationApiFields(stepOtpByQuotationId.get(String(q.id))),
+        // Account Management PI files — always echoed (not media-stripped) so Manage survives refresh.
+        ...(piByQuotationId.get(String(q.id)) || piUploadApiFields([])),
+        ...(siteAdditionByQuotationId.get(String(q.id)) || buildSiteAdditionApiFields({})),
         ...serializeInstallationReleaseFields(row),
         ...installationPartialApiFields({
           installationStatus: (q as any).installationStatus || 'pending_installer',
@@ -2299,6 +2313,32 @@ export const getQuotationCustomerByPhone = async (req: Request, res: Response): 
       success: false,
       error: { code: 'SYS_001', message: 'Internal server error' }
     });
+  }
+};
+
+/** GET /quotations/:quotationId/step-otp-verifications — §93 / §CX timeline rows (oldest → newest). */
+export const getQuotationStepOtpVerifications = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { quotationId } = req.params;
+    const quotation = await Quotation.findByPk(quotationId, { attributes: ['id', 'dealerId'] });
+    if (!quotation) {
+      res.status(404).json({ success: false, error: { code: 'RES_001', message: 'Quotation not found' } });
+      return;
+    }
+    if (
+      req.dealer?.role === 'dealer' &&
+      !req.user &&
+      !hasAdminPanelAccess(req) &&
+      String(quotation.dealerId) !== String(req.dealer.id)
+    ) {
+      res.status(403).json({ success: false, error: { code: 'AUTH_004', message: 'Insufficient permissions' } });
+      return;
+    }
+    const fields = await loadStepOtpVerificationApiFields(String(quotation.id));
+    res.json({ success: true, ...fields, data: fields });
+  } catch (error) {
+    logError('Get quotation step OTP verifications error', error, { quotationId: req.params.quotationId });
+    res.status(500).json({ success: false, error: { code: 'SYS_001', message: 'Internal server error' } });
   }
 };
 
@@ -2644,6 +2684,8 @@ export const getQuotationById = async (req: Request, res: Response): Promise<voi
         electricity_kno: prefillElectricityKno,
         ...quotationPaymentApiFields(rowById),
         ...quotationAdminMetadataFields(rowById),
+        ...(await loadStepOtpVerificationApiFields(String(quotation.id))),
+        ...(await loadSiteAdditionFields(String(quotation.id))),
         subtotal: Number(quotation.subtotal || finalPricing.subtotal),
         paidAmount: sumPhasePaidAmounts(phaseRows as PaymentPhaseRecord[]),
         remaining: remainingAmount,
@@ -5597,6 +5639,26 @@ const uniquePreserveOrder = (values: string[]): string[] => {
   return out;
 };
 
+/** `[a-z0-9._-]` stem, max 80 chars (extension kept separately, lowercased). */
+const sanitizePiFileStem = (originalName: string): string => {
+  const base = path.basename(String(originalName || '').trim() || 'pi');
+  const ext = path.extname(base);
+  const stem = (ext ? base.slice(0, -ext.length) : base)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-._]+|[-._]+$/g, '')
+    .slice(0, 80)
+    .replace(/[-._]+$/g, '');
+  return stem || 'pi';
+};
+
+/** quotations/{quotationId}/pi/{timestamp}-{uuid8}-{sanitizedName}.{ext} */
+export const buildQuotationPiS3Key = (quotationId: string, originalName: string): string => {
+  const ext = path.extname(String(originalName || '')).toLowerCase().replace(/[^a-z0-9.]/g, '');
+  return `quotations/${quotationId}/pi/${Date.now()}-${uuidv4().slice(0, 8)}-${sanitizePiFileStem(originalName)}${ext}`;
+};
+
 /**
  * Account Management PI upload — multiple PDFs/images per quotation.
  * Persists into `quotation_installation_docs` with `docType='installer_pi'`,
@@ -5605,8 +5667,20 @@ const uniquePreserveOrder = (values: string[]): string[] => {
 export const uploadAccountPiDocuments = async (req: Request, res: Response): Promise<void> => {
   try {
     const role = req.user?.role;
-    const isAccountManager = role === 'account-management';
-    const isInventoryAdmin = role === 'super-admin' || role === 'super-admin-manager' || role === 'admin';
+    // Anyone with Account Management write access: role account-management / hr, or the
+    // Accounts access checkbox on a multi-access login; plus admins.
+    const hasAccountsGrant = canAccessSection(
+      {
+        role: req.user?.role ?? req.dealer?.role,
+        access: (req.user as any)?.access ?? (req.dealer as any)?.access,
+        permissions: (req.user as any)?.permissions,
+        username: req.user?.username ?? req.dealer?.username
+      },
+      'accounts'
+    );
+    const isAccountManager = role === 'account-management' || role === 'hr' || hasAccountsGrant;
+    const isInventoryAdmin =
+      role === 'super-admin' || role === 'super-admin-manager' || role === 'admin' || hasAdminPanelAccess(req);
     const isQuotationAdmin = req.dealer?.role === 'admin';
     if (!isAccountManager && !isInventoryAdmin && !isQuotationAdmin) {
       res.status(403).json({
@@ -5643,29 +5717,23 @@ export const uploadAccountPiDocuments = async (req: Request, res: Response): Pro
       return;
     }
 
+    // Never persist browser-only previews (blob:/data:) as if they were storage keys.
     const jsonPiKeys = uniquePreserveOrder(
-      existingPiUploadUrlsJsonRaw.map((v) => persistableMediaReference(v)).filter((k): k is string => !!k)
+      existingPiUploadUrlsJsonRaw
+        .filter((v) => !/^\s*(blob|data|file):/i.test(String(v)))
+        .map((v) => persistableMediaReference(v))
+        .filter((k): k is string => !!k)
     );
 
     const uploadedFiles = Array.isArray((req as any).files)
       ? (((req as any).files as Express.Multer.File[]).filter((f) => !!f?.buffer && f.buffer.length > 0))
       : [];
 
-    const newUploadedKeys: string[] = [];
-    const newFiles = uploadedFiles.slice(0, 50);
-    for (const file of newFiles) {
-      const ext = path.extname(file.originalname || '').toLowerCase();
-      const folder = `quotation-workflow/${quotationId}/installer_pi`;
-      // Store object key in DB (stable); response will resolve to browsable URLs.
-      const key = await uploadFileToS3FromBuffer(file.buffer, String(file.originalname || `pi${ext}`), folder);
-      newUploadedKeys.push(key);
-    }
-
     // Access-controlled quotation rows:
     // - account-management writes only for approved quotations
     // - admin/superadmin can write regardless
     const where: any = { id: quotationId };
-    if (isAccountManager) where.status = 'approved';
+    if (isAccountManager && !isInventoryAdmin && !isQuotationAdmin) where.status = 'approved';
 
     const quotation = await Quotation.findOne({ where });
     if (!quotation) {
@@ -5674,6 +5742,19 @@ export const uploadAccountPiDocuments = async (req: Request, res: Response): Pro
         error: { code: 'NOT_001', message: 'Quotation not found' }
       });
       return;
+    }
+
+    // §CX (2) — one S3 folder per quotation, PI in its own sub-folder:
+    //   quotations/{QT-id}/pi/{timestamp}-{uuid8}-{sanitized-name}.{ext}
+    // Looked up first so a 404 never leaves orphan objects behind.
+    const newUploadedKeys: string[] = [];
+    const originalNameByKey = new Map<string, string>();
+    const newFiles = uploadedFiles.slice(0, 50);
+    for (const file of newFiles) {
+      const key = buildQuotationPiS3Key(String(quotation.id), String(file.originalname || ''));
+      const storedKey = await uploadBufferToS3Key(file.buffer, key, String(file.originalname || ''));
+      newUploadedKeys.push(storedKey);
+      originalNameByKey.set(storedKey, String(file.originalname || ''));
     }
 
     const existingDocs = await QuotationInstallationDoc.findAll({
@@ -5721,7 +5802,6 @@ export const uploadAccountPiDocuments = async (req: Request, res: Response): Pro
         await QuotationInstallationDoc.destroy(
           { where: { quotationId, docType: 'installer_pi', fileUrl: { [Op.in]: keysToDelete } }, transaction }
         );
-        await Promise.all(keysToDelete.map((k) => deleteFileFromS3IfExists(k).catch(() => undefined)));
       }
 
       if (keysToAdd.length) {
@@ -5738,7 +5818,10 @@ export const uploadAccountPiDocuments = async (req: Request, res: Response): Pro
                 uploadedByUserId: uploaderId || quotation.dealerId || 'unknown',
                 uploadedByRole: uploaderRole || 'account-management',
                 remarks: null,
-                metadata: null
+                // Keep the real file name for display; the S3 name is sanitized.
+                metadata: originalNameByKey.has(fileUrl)
+                  ? { originalName: originalNameByKey.get(fileUrl) }
+                  : null
               },
               { transaction }
             )
@@ -5746,6 +5829,11 @@ export const uploadAccountPiDocuments = async (req: Request, res: Response): Pro
         );
       }
     });
+
+    // Removed files: delete the S3 objects only after the DB rows are gone (never re-listed).
+    if (keysToDelete.length) {
+      await Promise.all(keysToDelete.map((k) => deleteFileFromS3IfExists(k).catch(() => undefined)));
+    }
 
     const piUploadUrls = await resolveBrowsableMediaUrls(nextKeysOrdered);
     const piUploadUrl = piUploadUrls[0] ?? null;

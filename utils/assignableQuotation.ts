@@ -65,8 +65,12 @@ const normalizeUsernameKey = (username?: string | null): string =>
     .toLowerCase()
     .replace(/@+$/, '');
 
-const profileRichness = (row: QuotationAssignable, storedAccess?: unknown): number => {
-  const explicitQuotation = normalizeAccess(storedAccess).includes('quotation') ? 4 : 0;
+const profileRichness = (
+  row: QuotationAssignable,
+  storedAccess?: unknown,
+  accessKey: AccessKey = 'quotation'
+): number => {
+  const explicitQuotation = normalizeAccess(storedAccess).includes(accessKey) ? 4 : 0;
   const realName =
     row.firstName && row.firstName !== 'SYSTEM' ? 2 : 0;
   const realLast =
@@ -85,12 +89,15 @@ const matchesSearch = (row: QuotationAssignable, search: string): boolean => {
     .some((v) => String(v || '').toLowerCase().includes(q));
 };
 
-const hasQuotationAccess = (userLike: {
-  role?: string | null;
-  access?: unknown;
-  permissions?: unknown;
-  username?: string | null;
-}): boolean => hasListAccess({ ...userLike, isActive: true }, 'quotation', { allowInactive: true });
+const hasAccessKey = (
+  userLike: {
+    role?: string | null;
+    access?: unknown;
+    permissions?: unknown;
+    username?: string | null;
+  },
+  key: AccessKey
+): boolean => hasListAccess({ ...userLike, isActive: true }, key, { allowInactive: true });
 
 /**
  * HR Select/Manage dealers — all active users with Admin Quotation checkbox
@@ -100,7 +107,10 @@ const hasQuotationAccess = (userLike: {
 export const listQuotationAssignable = async (opts?: {
   search?: string;
   isActive?: boolean;
+  /** Admin access checkbox to filter on (default `quotation`; `metering` for §CU metering OTP recipients). */
+  accessKey?: AccessKey;
 }): Promise<QuotationAssignable[]> => {
+  const accessKey: AccessKey = opts?.accessKey || 'quotation';
   const activeWhere: Record<string, unknown> = {};
   if (opts?.isActive !== undefined) activeWhere.isActive = opts.isActive;
 
@@ -127,7 +137,7 @@ export const listQuotationAssignable = async (opts?: {
 
   const consider = (row: QuotationAssignable, storedAccess: unknown): void => {
     if (!matchesSearch(row, opts?.search || '')) return;
-    const score = profileRichness(row, storedAccess);
+    const score = profileRichness(row, storedAccess, accessKey);
     const usernameKey = normalizeUsernameKey(row.username);
     const replace = (existing?: Candidate) => !existing || score > existing.score;
 
@@ -159,16 +169,16 @@ export const listQuotationAssignable = async (opts?: {
     }
     const storedAccess = (json as any).access;
     const storedPermissions = (json as any).permissions;
-    if (String(json.role || '').toLowerCase() === 'admin' && !normalizeAccess(storedAccess).includes('quotation')) {
+    if (String(json.role || '').toLowerCase() === 'admin' && !normalizeAccess(storedAccess).includes(accessKey)) {
       continue;
     }
     if (
-      !hasQuotationAccess({
+      !hasAccessKey({
         role: json.role || 'dealer',
         access: storedAccess,
         permissions: storedPermissions,
         username: json.username
-      })
+      }, accessKey)
     ) {
       continue;
     }
@@ -199,12 +209,12 @@ export const listQuotationAssignable = async (opts?: {
     const storedAccess = (json as any).access;
     const storedPermissions = (json as any).permissions;
     if (
-      !hasQuotationAccess({
+      !hasAccessKey({
         role: 'visitor',
         access: storedAccess,
         permissions: storedPermissions,
         username: json.username
-      })
+      }, accessKey)
     ) {
       continue;
     }
@@ -217,12 +227,12 @@ export const listQuotationAssignable = async (opts?: {
     const storedAccess = (json as any).access;
     const storedPermissions = (json as any).permissions;
     if (
-      !hasQuotationAccess({
+      !hasAccessKey({
         role: json.role,
         access: storedAccess,
         permissions: storedPermissions,
         username: json.username
-      })
+      }, accessKey)
     ) {
       continue;
     }

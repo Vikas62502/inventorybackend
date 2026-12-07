@@ -1,9 +1,21 @@
 import { Op } from 'sequelize';
+import sequelize from '../../config/database';
 import ApprovalOtp, {
   type ApprovalOtpPurpose,
-  type ApprovalOtpRecipient
+  type ApprovalOtpRecipient,
+  type ApprovalOtpRecipientKey
 } from '../../models/ApprovalOtp';
-import { Quotation, QuotationProduct } from '../../models/index-quotation';
+import { listQuotationAssignable, type QuotationAssignable } from '../assignableQuotation';
+import {
+  Dealer,
+  Quotation,
+  QuotationProduct,
+  Visit,
+  VisitAssignment,
+  Visitor
+} from '../../models/index-quotation';
+import type { AccessKey } from '../userAccess';
+import { recordStepOtpVerification } from '../stepOtpVerifications';
 import {
   buildOtpContext,
   formatOtpAmount,
@@ -32,12 +44,31 @@ const normalizeRecipient = (raw: unknown): ApprovalOtpRecipient => {
   return 'kamlesh';
 };
 
-/** approve | file_login_unlock (FE also sends otpPurpose alias). */
+/** Thrown for bad input (route maps to 400). */
+export class ApprovalOtpValidationError extends Error {}
+export class ApprovalOtpForbiddenError extends Error {}
+export class ApprovalOtpNotFoundError extends Error {}
+
+/**
+ * approve | file_login_unlock | metering_step | installation_submit | visit_action (FE also sends otpPurpose alias).
+ * Missing/empty → approve. Unknown → 400 (never default to approve: an approve OTP
+ * must not be able to pass a metering step).
+ */
 export const normalizePurpose = (raw: unknown): ApprovalOtpPurpose => {
-  const p = String(raw || 'approve')
+  const p = String(raw ?? '')
     .trim()
     .toLowerCase()
     .replace(/[-\s]+/g, '_');
+  if (!p || p === 'approve') return 'approve';
+  if (p === 'metering_step' || p === 'meteringstep' || p === 'metering') {
+    return 'metering_step';
+  }
+  if (p === 'installation_submit' || p === 'installationsubmit' || p === 'installation') {
+    return 'installation_submit';
+  }
+  if (p === 'visit_action' || p === 'visitaction' || p === 'visit') {
+    return 'visit_action';
+  }
   if (
     p === 'file_login_unlock' ||
     p === 'fileloginunlock' ||
@@ -46,7 +77,117 @@ export const normalizePurpose = (raw: unknown): ApprovalOtpPurpose => {
   ) {
     return 'file_login_unlock';
   }
-  return 'approve';
+  throw new ApprovalOtpValidationError(`Unsupported OTP purpose: ${p}`);
+};
+
+export const normalizeMobile10 = (raw: unknown): string => {
+  const d = String(raw ?? '').replace(/\D/g, '');
+  return d.length > 10 ? d.slice(-10) : d;
+};
+
+const fullNameOf = (u: Pick<QuotationAssignable, 'fullName' | 'username'>): string =>
+  u.fullName || u.username || 'Assignee';
+
+/** Purposes whose OTP goes to an "assignee" picked from an access-checkbox directory. */
+export const ASSIGNEE_PURPOSE_ACCESS: Partial<Record<ApprovalOtpPurpose, AccessKey>> = {
+  metering_step: 'metering',
+  installation_submit: 'installation'
+};
+
+const ACCESS_LABEL: Record<string, string> = { metering: 'Metering', installation: 'Installation' };
+
+/** `?access=installation|metering` → access key; anything else → 400. */
+export const parseAssigneeAccess = (raw: unknown): AccessKey => {
+  const v = String(Array.isArray(raw) ? raw[0] : raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (v === 'metering') return 'metering';
+  if (v === 'installation' || v === 'installer') return 'installation';
+  throw new ApprovalOtpValidationError('access must be "installation" or "metering"');
+};
+
+export type ApprovalOtpAssignee = {
+  id: string;
+  username: string;
+  firstName: string;
+  lastName: string;
+  mobile: string;
+};
+
+/** Active users with the given access checkbox AND a valid 10-digit mobile. */
+export const listApprovalOtpAssignees = async (accessKey: AccessKey): Promise<ApprovalOtpAssignee[]> => {
+  const rows = await listQuotationAssignable({ isActive: true, accessKey });
+  return rows
+    .map((u) => ({
+      id: u.id,
+      username: u.username,
+      firstName: u.firstName,
+      lastName: u.lastName,
+      mobile: normalizeMobile10(u.mobile)
+    }))
+    .filter((u) => /^\d{10}$/.test(u.mobile));
+};
+
+/** Resolve the recipient from the DB (id, then username fallback). Never trusts a client mobile. */
+const resolveAssigneeRecipient = async (
+  accessKey: AccessKey,
+  recipientUserId?: string,
+  recipientUsername?: string
+): Promise<{ user: QuotationAssignable; mobile: string }> => {
+  const id = String(recipientUserId || '').trim();
+  const username = String(recipientUsername || '').trim().toLowerCase();
+  if (!id && !username) {
+    throw new ApprovalOtpValidationError('recipientUserId is required for recipient "assignee"');
+  }
+  const rows = await listQuotationAssignable({ isActive: true, accessKey });
+  const user =
+    (id && rows.find((r) => r.id === id)) ||
+    (!id && username && rows.find((r) => String(r.username || '').toLowerCase() === username)) ||
+    null;
+  if (!user) {
+    throw new ApprovalOtpValidationError(
+      `Recipient must be an active user with ${ACCESS_LABEL[accessKey] || accessKey} access`
+    );
+  }
+  const mobile = normalizeMobile10(user.mobile);
+  if (!/^\d{10}$/.test(mobile)) {
+    throw new ApprovalOtpValidationError('Recipient has no valid 10-digit mobile number');
+  }
+  return { user, mobile };
+};
+
+export type OtpActor = { ids: string[]; isAdmin: boolean };
+
+/**
+ * visit_action: recipient = the visit's assigned visitor. The caller must be that
+ * visitor (JWT id matches an assignment) or an admin (first assignment). Mobile from DB only.
+ */
+const resolveVisitRecipient = async (
+  visitId: string,
+  actor: OtpActor
+): Promise<{ visit: Visit; userId: string; label: string; mobile: string }> => {
+  if (!visitId) throw new ApprovalOtpValidationError('visitId is required for visit_action');
+  const visit = await Visit.findByPk(visitId, {
+    include: [{ model: VisitAssignment, as: 'assignments' }]
+  });
+  if (!visit) throw new ApprovalOtpNotFoundError('Visit not found');
+  const assignments: any[] = (visit as any).assignments || [];
+  const ids = new Set(actor.ids.map((i) => String(i)));
+  const mine = assignments.find((a) => ids.has(String(a.visitorId || '')));
+  const target = mine || (actor.isAdmin ? assignments[0] : null);
+  if (!target) {
+    throw new ApprovalOtpForbiddenError('You are not assigned to this visit');
+  }
+  const userId = String(target.visitorId);
+  const person: any = (await Visitor.findByPk(userId)) || (await Dealer.findByPk(userId));
+  const mobile = normalizeMobile10(person?.mobile);
+  if (!/^\d{10}$/.test(mobile)) {
+    throw new ApprovalOtpValidationError('Visitor has no valid 10-digit mobile number');
+  }
+  const label =
+    `${person?.firstName || ''} ${person?.lastName || ''}`.trim() ||
+    String(target.visitorName || person?.username || 'Visitor');
+  return { visit, userId, label, mobile };
 };
 
 /** Same 2FA template; unlock uses a short context (approve keeps size/amt/set/phase). */
@@ -55,6 +196,9 @@ const smsMessageContext = (
   approveContext: string
 ): string => {
   if (purpose === 'file_login_unlock') return 'file login unlock';
+  if (purpose === 'metering_step') return 'metering step';
+  if (purpose === 'installation_submit') return 'installation submit';
+  if (purpose === 'visit_action') return 'visit action';
   return approveContext || 'quotation approval';
 };
 
@@ -63,11 +207,19 @@ const generateFourDigitOtp = (): string => {
   return String(n);
 };
 
-/** Drop existing OTP for this quotation + purpose (new send replaces old). */
+/**
+ * Drop existing OTP for this quotation + purpose (new send replaces old).
+ * visit_action is keyed by (purpose, visit_id): a quotation can have several visits.
+ */
 const clearQuotationOtps = async (
   quotationId: string,
-  purpose: ApprovalOtpPurpose
+  purpose: ApprovalOtpPurpose,
+  visitId?: string | null
 ): Promise<void> => {
+  if (purpose === 'visit_action' && visitId) {
+    await ApprovalOtp.destroy({ where: { purpose, visitId } });
+    return;
+  }
   await ApprovalOtp.destroy({ where: { quotationId, purpose } });
 };
 
@@ -82,7 +234,9 @@ export const purgeExpiredApprovalOtps = async (): Promise<void> => {
 
 export type SendApprovalOtpResult = {
   quotationId: string;
-  recipientKey: ApprovalOtpRecipient;
+  visitId: string | null;
+  recipientKey: ApprovalOtpRecipientKey;
+  recipientUserId: string | null;
   recipientLabel: string;
   mobileNumber: string;
   expiresAt: string;
@@ -143,17 +297,66 @@ const resolveOtpSmsPartsFromQuotation = async (quotationId: string) => {
 export const sendApprovalOtp = async (input: {
   quotationId: string;
   recipient?: string;
+  recipientUserId?: string;
+  recipientUsername?: string;
   purpose?: string;
   otpPurpose?: string;
+  /** visit_action only */
+  visitId?: string;
+  visitAction?: string;
+  /** FE step name (alias step_label) stored with the pending OTP. */
+  stepLabel?: string;
+  /** Caller identity (JWT) — used by visit_action to enforce "caller is that visitor or admin". */
+  actor?: OtpActor;
 }): Promise<SendApprovalOtpResult> => {
-  const quotationId = String(input.quotationId || '').trim();
+  const purpose = normalizePurpose(input.purpose ?? input.otpPurpose);
+  const visitIdInput = String(input.visitId || '').trim();
+  let quotationId = String(input.quotationId || '').trim();
+  if (!quotationId && purpose === 'visit_action') quotationId = visitIdInput;
   if (!quotationId) throw new Error('quotationId is required');
 
-  const purpose = normalizePurpose(input.purpose ?? input.otpPurpose);
-  const smsParts = await resolveOtpSmsPartsFromQuotation(quotationId);
+  // visit_action does not need the quotation (FE may send the visit id when the visit has none).
+  const smsParts =
+    purpose === 'visit_action'
+      ? { systemSize: '', amount: '', systemSet: '', phase: '' }
+      : await resolveOtpSmsPartsFromQuotation(quotationId);
+  let visitId: string | null = null;
 
-  const recipientKey = normalizeRecipient(input.recipient);
-  const recipient = APPROVAL_OTP_RECIPIENTS[recipientKey];
+  let recipientKey: ApprovalOtpRecipientKey;
+  let recipientUserId: string | null = null;
+  let recipientLabel: string;
+  let recipientMobile: string;
+  const assigneeAccess = ASSIGNEE_PURPOSE_ACCESS[purpose];
+  if (assigneeAccess) {
+    if (String(input.recipient || '').trim().toLowerCase() !== 'assignee') {
+      throw new ApprovalOtpValidationError(`${purpose} requires recipient "assignee"`);
+    }
+    const { user, mobile } = await resolveAssigneeRecipient(
+      assigneeAccess,
+      input.recipientUserId,
+      input.recipientUsername
+    );
+    recipientKey = 'assignee';
+    recipientUserId = user.id;
+    recipientLabel = fullNameOf(user);
+    recipientMobile = mobile;
+  } else if (purpose === 'visit_action') {
+    const resolved = await resolveVisitRecipient(
+      visitIdInput,
+      input.actor || { ids: [], isAdmin: false }
+    );
+    visitId = String(resolved.visit.id);
+    if (resolved.visit.quotationId) quotationId = String(resolved.visit.quotationId);
+    recipientKey = 'visitor';
+    recipientUserId = resolved.userId;
+    recipientLabel = resolved.label;
+    recipientMobile = resolved.mobile;
+  } else {
+    recipientKey = normalizeRecipient(input.recipient);
+    const staticRecipient = APPROVAL_OTP_RECIPIENTS[recipientKey];
+    recipientLabel = staticRecipient.label;
+    recipientMobile = staticRecipient.mobileNumber;
+  }
   const otp = generateFourDigitOtp();
   const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
@@ -165,26 +368,34 @@ export const sendApprovalOtp = async (input: {
   });
   const context = smsMessageContext(purpose, approveContext);
 
-  await clearQuotationOtps(quotationId, purpose);
+  await clearQuotationOtps(quotationId, purpose, visitId);
   await purgeExpiredApprovalOtps();
 
   await ApprovalOtp.create({
     quotationId,
     otp,
     recipientKey,
-    mobileNumber: recipient.mobileNumber,
+    recipientUserId,
+    visitId,
+    stepLabel:
+      String(input.stepLabel || input.visitAction || '')
+        .trim()
+        .slice(0, 160) || null,
+    mobileNumber: recipientMobile,
     purpose,
     expiresAt
   });
 
   // Template: Your OTP for ChairBord ${context} is: ${otp} .Please do not share...
-  await sendSms(recipient.mobileNumber, context, otp, '2FA_AUTH');
+  await sendSms(recipientMobile, context, otp, '2FA_AUTH');
 
   return {
     quotationId,
+    visitId,
     recipientKey,
-    recipientLabel: recipient.label,
-    mobileNumber: recipient.mobileNumber,
+    recipientUserId,
+    recipientLabel,
+    mobileNumber: recipientMobile,
     expiresAt: expiresAt.toISOString(),
     purpose,
     context,
@@ -197,10 +408,12 @@ export const sendApprovalOtp = async (input: {
 
 export type VerifyApprovalOtpResult = {
   quotationId: string;
+  visitId: string | null;
   verified: true;
   purpose: ApprovalOtpPurpose;
   /** Who received the OTP (for status timeline / approve audit). */
-  recipientKey: ApprovalOtpRecipient;
+  recipientKey: ApprovalOtpRecipientKey;
+  recipientUserId: string | null;
   recipientLabel: string;
   mobileNumber: string;
 };
@@ -210,33 +423,120 @@ export const verifyApprovalOtp = async (input: {
   otp: string;
   purpose?: string;
   otpPurpose?: string;
+  /** visit_action only */
+  visitId?: string;
+  actor?: OtpActor;
 }): Promise<VerifyApprovalOtpResult> => {
-  const quotationId = String(input.quotationId || '').trim();
   const otp = String(input.otp || '').trim();
   const purpose = normalizePurpose(input.purpose ?? input.otpPurpose);
+  const visitIdInput = String(input.visitId || '').trim();
+  let quotationId = String(input.quotationId || '').trim();
+  if (!quotationId && purpose === 'visit_action') quotationId = visitIdInput;
   if (!quotationId) throw new Error('quotationId is required');
+  if (purpose === 'visit_action' && !visitIdInput) {
+    throw new ApprovalOtpValidationError('visitId is required for visit_action');
+  }
   if (!/^\d{4}$/.test(otp)) throw new Error('OTP must be a 4-digit code');
 
   await purgeExpiredApprovalOtps();
 
-  const row = await ApprovalOtp.findOne({ where: { quotationId, purpose } });
+  // visit_action rows are keyed by (purpose, visit_id); an OTP for visit A cannot act on visit B.
+  const row = await ApprovalOtp.findOne({
+    where: purpose === 'visit_action' ? { purpose, visitId: visitIdInput } : { quotationId, purpose }
+  });
   if (!row) {
     throw new Error('OTP not found or expired. Please send a new OTP.');
   }
+  if (purpose === 'visit_action' && row.recipientUserId) {
+    const actor = input.actor;
+    if (!actor || !(actor.isAdmin || actor.ids.includes(String(row.recipientUserId)))) {
+      throw new ApprovalOtpForbiddenError('You are not assigned to this visit');
+    }
+  }
+  const rowVisitId = row.visitId || null;
   if (new Date(row.expiresAt).getTime() < Date.now()) {
-    await clearQuotationOtps(quotationId, purpose);
+    await clearQuotationOtps(row.quotationId, purpose, rowVisitId);
     throw new Error('OTP expired. Please send a new OTP.');
   }
   if (row.otp !== otp) {
     throw new Error('Incorrect OTP');
   }
 
+  // Correct OTP → erase this purpose row only
+  await clearQuotationOtps(row.quotationId, purpose, rowVisitId);
+  quotationId = row.quotationId;
+
+  const assigneeAccess = ASSIGNEE_PURPOSE_ACCESS[purpose];
+  if (assigneeAccess || purpose === 'visit_action') {
+    const recipientUserId = row.recipientUserId || null;
+    let recipientLabel = purpose === 'visit_action' ? 'Visitor' : 'Assignee';
+    if (recipientUserId) {
+      try {
+        if (assigneeAccess) {
+          const rows = await listQuotationAssignable({ accessKey: assigneeAccess });
+          const user = rows.find((r) => r.id === recipientUserId);
+          if (user) recipientLabel = fullNameOf(user);
+        } else {
+          const person: any =
+            (await Visitor.findByPk(recipientUserId)) || (await Dealer.findByPk(recipientUserId));
+          const name = `${person?.firstName || ''} ${person?.lastName || ''}`.trim();
+          if (name) recipientLabel = name;
+        }
+      } catch (err) {
+        console.warn('Could not resolve OTP recipient label (non-fatal)', err);
+      }
+      // Audit stamp (also the hook for the optional stage-endpoint gates).
+      try {
+        if (purpose === 'visit_action') {
+          await sequelize.query(
+            `UPDATE visits
+                SET "otpVerifiedBy" = :userId, "otpVerifiedAt" = NOW()
+              WHERE id = :visitId`,
+            { replacements: { userId: recipientUserId, visitId: rowVisitId } }
+          );
+        } else {
+          const prefix = purpose === 'metering_step' ? 'metering' : 'installation';
+          await sequelize.query(
+            `UPDATE quotations
+                SET "${prefix}OtpVerifiedByUserId" = :userId,
+                    "${prefix}OtpVerifiedAt" = NOW()
+              WHERE id = :quotationId`,
+            { replacements: { userId: recipientUserId, quotationId } }
+          );
+        }
+      } catch (err) {
+        console.warn('Could not persist OTP audit (non-fatal)', err);
+      }
+    }
+    // §93 / §CX — history row for the customer timeline. Verifier = OTP recipient (from the DB).
+    try {
+      await recordStepOtpVerification({
+        quotationId,
+        purpose,
+        stepLabel: row.stepLabel,
+        visitId: rowVisitId,
+        verifiedByUserId: recipientUserId,
+        verifiedByLabel: recipientLabel,
+        verifiedByMobile: row.mobileNumber
+      });
+    } catch (err) {
+      console.warn('Could not persist step OTP verification history (non-fatal)', err);
+    }
+    return {
+      quotationId,
+      visitId: rowVisitId,
+      verified: true,
+      purpose,
+      recipientKey: purpose === 'visit_action' ? 'visitor' : 'assignee',
+      recipientUserId,
+      recipientLabel,
+      mobileNumber: row.mobileNumber
+    };
+  }
+
   const recipientKey = normalizeRecipient(row.recipientKey);
   const recipient = APPROVAL_OTP_RECIPIENTS[recipientKey];
   const mobileNumber = row.mobileNumber || recipient.mobileNumber;
-
-  // Correct OTP → erase this purpose row only
-  await clearQuotationOtps(quotationId, purpose);
 
   // Approve flow: stash verifier for statusHistory. Unlock: FE then PATCHes file-login.
   if (purpose === 'approve') {
@@ -255,9 +555,11 @@ export const verifyApprovalOtp = async (input: {
 
   return {
     quotationId,
+    visitId: null,
     verified: true,
     purpose,
     recipientKey,
+    recipientUserId: null,
     recipientLabel: recipient.label,
     mobileNumber
   };

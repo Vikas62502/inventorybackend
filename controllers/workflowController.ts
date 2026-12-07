@@ -15,6 +15,18 @@ import {
 import { toDateOnlyStringOrNull, quotationPaymentApiFields } from '../utils/quotationApiJson';
 import { collectApiFields, dueDateApiFields } from '../utils/quotationPaymentPhases';
 import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
+import {
+  loadStepOtpVerificationsMap,
+  stepOtpVerificationApiFields
+} from '../utils/stepOtpVerifications';
+import {
+  buildSiteAdditionApiFields,
+  loadSiteAdditionFields,
+  loadSiteAdditionFieldsMap,
+  parseSiteAdditionLines,
+  upsertSiteAdditionStage
+} from '../utils/siteAdditionExpenses';
+import { resolveSiteAdditionActor } from './siteAdditionExpenseController';
 import { normalizePaymentModeInput } from '../utils/paymentMode';
 import { getInstallationTeamIdFromRequest } from '../utils/installationTeamRole';
 import {
@@ -413,6 +425,12 @@ const getWorkflowQueue = async (
           }))
         )
       : new Map<string, Record<string, unknown>>();
+    const stepOtpByQuotationId = await loadStepOtpVerificationsMap(
+      quotations.rows.map((q: any) => String(q.id))
+    );
+    const siteAdditionByQuotationId = await loadSiteAdditionFieldsMap(
+      quotations.rows.map((q: any) => String(q.id))
+    );
     const meterRefByQuotationId = new Map<string, { ref: string | null; name: string | null }>();
     for (const q of quotations.rows as any[]) {
       const rawInstallationDocs = includeMedia
@@ -524,6 +542,8 @@ const getWorkflowQueue = async (
             installation_scheduled_at: toDateOnlyStringOrNull(q.installationScheduledAt ?? (q as any).installation_scheduled_at),
             installationTeamId: q.installationTeamId ?? null,
             installation_team_id: q.installationTeamId ?? null,
+            ...stepOtpVerificationApiFields(stepOtpByQuotationId.get(String(q.id))),
+            ...(siteAdditionByQuotationId.get(String(q.id)) || buildSiteAdditionApiFields({})),
             meteringId: q.meteringId || null,
             meteringActionAt: q.meteringActionAt || null,
             ...meteringDetailsEchoFields({
@@ -1028,6 +1048,21 @@ export const meteringStatusUpdate = async (req: Request, res: Response): Promise
     await quotation.update(patch as any);
     await quotation.reload();
 
+    // §94 / §CY — metering expenses are stored as PENDING (Accounts approves).
+    if (['approve', 'send_to_mco', 'mark_completed'].includes(String(action))) {
+      const rawMeteringExpenses =
+        body.meteringExtraExpensesJson ?? body.metering_extra_expenses_json;
+      if (rawMeteringExpenses !== undefined && rawMeteringExpenses !== null) {
+        await upsertSiteAdditionStage(
+          String(quotation.id),
+          'metering',
+          parseSiteAdditionLines(rawMeteringExpenses),
+          await resolveSiteAdditionActor(req),
+          { sourceStatus: `metering_${String(action)}` }
+        );
+      }
+    }
+
     res.json({
       success: true,
       data: {
@@ -1187,6 +1222,19 @@ export const baldevDecision = async (req: Request, res: Response): Promise<void>
         baldevRemarks: remarks || null,
         completionAt: markCompleted === true ? new Date() : quotation.completionAt
       });
+
+      // §94 / §CY — final-confirmation expenses are stored as PENDING (Accounts approves).
+      const rawFinalExpenses =
+        req.body?.finalConfirmationExtraExpensesJson ?? req.body?.final_confirmation_extra_expenses_json;
+      if (rawFinalExpenses !== undefined && rawFinalExpenses !== null) {
+        await upsertSiteAdditionStage(
+          String(quotation.id),
+          'final_confirmation',
+          parseSiteAdditionLines(rawFinalExpenses),
+          await resolveSiteAdditionActor(req),
+          { sourceStatus: markCompleted === true ? 'completed' : 'baldev_approved' }
+        );
+      }
     }
 
     res.json({
@@ -2510,6 +2558,17 @@ export const installerUploadDocuments = async (req: Request, res: Response): Pro
       await quotation.update(quotationPatch as any);
     }
 
+    // §94 / §CY — installation expenses are stored as PENDING (Accounts approves; never auto-approved).
+    if (extraParsed) {
+      await upsertSiteAdditionStage(
+        String(quotation.id),
+        'installation',
+        parseSiteAdditionLines(extraParsed.lines),
+        await resolveSiteAdditionActor(req),
+        { sourceStatus: 'installation_upload' }
+      );
+    }
+
     const requestedInstallStatus = parseTrimmedString(body.installationStatus);
     const saveMediaOnly =
       parseTruthyFlag(body.saveMediaOnly) === true ||
@@ -2646,8 +2705,8 @@ export const installerUploadDocuments = async (req: Request, res: Response): Pro
         back_leg_ft: quotation.backLegFt != null ? Number(quotation.backLegFt) : null,
         mid_leg_ft: quotation.midLegFt != null ? Number(quotation.midLegFt) : null,
         front_leg_ft: quotation.frontLegFt != null ? Number(quotation.frontLegFt) : null,
-        extraExpensesTotal: quotation.extraExpensesTotal != null ? Number(quotation.extraExpensesTotal) : null,
         extraExpensesJson: quotation.extraExpensesJson || null,
+        ...(await loadSiteAdditionFields(String(quotation.id))),
         documents: installDocsPayload,
         piUploadUrl: (installDocsPayload as any)?.piUploadUrl ?? null,
         piUploadUrls: (installDocsPayload as any)?.piUploadUrls ?? []

@@ -16,7 +16,10 @@ export const installerDecisionSchema = installerStatusSchema;
 export const baldevDecisionSchema = z.object({
   action: decisionAction,
   remarks: z.string().max(5000).optional(),
-  markCompleted: z.boolean().optional()
+  markCompleted: z.boolean().optional(),
+  /** §94 / §CY — final-confirmation expense lines (array or JSON string); stored PENDING for Accounts. */
+  finalConfirmationExtraExpensesJson: z.union([z.array(z.any()), z.string().max(500000)]).optional(),
+  final_confirmation_extra_expenses_json: z.union([z.array(z.any()), z.string().max(500000)]).optional()
 });
 
 export const installerUploadMetaSchema = z

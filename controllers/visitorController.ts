@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { buildSiteAdditionApiFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
 import { Visit, VisitAssignment, Quotation, Customer, Dealer, Visitor } from '../models/index-quotation';
 import { Op } from 'sequelize';
 import { logError } from '../utils/loggerHelper';
@@ -219,6 +220,11 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
       });
     }
 
+    // §94 / §CY — site-addition expenses per quotation (one batched query).
+    const siteAdditionByQuotationId = await loadSiteAdditionFieldsMap(
+      filteredVisits.map((v) => String((v as any).quotation?.id || '')).filter(Boolean)
+    );
+
     const formattedVisits = await Promise.all(filteredVisits.map(async (v) => {
       const vAny = v as any;
       const quotation = vAny.quotation;
@@ -226,7 +232,8 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
       const assignments = vAny.assignments || [];
       const timeFields = parseVisitTimeFields(v.visitTime);
       const safeQuotation = {
-        id: toSafeString(quotation?.id)
+        id: toSafeString(quotation?.id),
+        ...(siteAdditionByQuotationId.get(String(quotation?.id || '')) || buildSiteAdditionApiFields({}))
       };
       const safeCustomer = {
         firstName: toSafeString(customer?.firstName),

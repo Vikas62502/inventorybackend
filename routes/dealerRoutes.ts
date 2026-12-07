@@ -347,6 +347,7 @@ router.post('/me/calling-queue/:leadId/claim', claimDealerCallingLead);
 router.post('/me/calling-queue/:leadId/assign', assignDealerCallingLead);
 router.patch('/me/calling-queue/:leadId', patchDealerCallingLead);
 router.patch('/me/calling-queue/:leadId/action', validate(dealerLeadActionSchema), updateDealerCallingQueueAction);
+router.patch('/me/lead-queue/:leadId/action', validate(dealerLeadActionSchema), updateDealerCallingQueueAction);
 
 /** Dealer dashboard: same behavior as `PATCH /api/visits/:visitId/reschedule` (frontend fallbacks). */
 router.patch('/visits/:visitId/reschedule', validate(rescheduleVisitSchema), rescheduleVisit);
