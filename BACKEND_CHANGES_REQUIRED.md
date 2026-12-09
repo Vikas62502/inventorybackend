@@ -3208,6 +3208,12 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 
 `POST /quotations/:id/site-addition-expenses` (dealer / visitor / installation / metering / final_confirmation; always saved pending) and `POST …/verify` (Accounts only); reads echo `siteAdditionExpenses`, `siteAdditionTotal` (approved only) and `siteAdditionPendingTotal`; stage approvals create pending rows; table + CHECK + verification columns migrated in bootstrap (legacy installation rows imported as pending).
 
+## §CZ — Vendor leaser Debit / Credit (`entry_type`) — Dec 9 2026
+
+**Status: implemented** — HANDOFF **§107** · `BACKEND_SUBVENDOR_LEASER.ts`
+
+`entry_type` column (default Debit); PUT stores Debit|Credit; GET echoes `entryType`/`entry_type`; `leaser_paid` = Debit − Credit. Payment mode unchanged (Cash/Bank/UPI/Cheque/Other).
+
 ---
 
 ## File index (May–June 2026 handoff)
@@ -3242,4 +3248,5 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 | `BACKEND_STEP_OTP_TIMELINE.ts` | Step OTP timeline rows (§CW / FE §93 / §CX) |
 | `BACKEND_ACCOUNT_PI_UPLOAD.md` | Account PI upload echo + permissions (§CX) |
 | `BACKEND_SITE_ADDITION_EXPENSES.ts` | Site-addition expenses, 5 stages + Accounts verify (§CY / FE §94) |
+| `BACKEND_SUBVENDOR_LEASER.ts` | Vendor leaser Debit/Credit entry_type (§CZ / FE §95) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

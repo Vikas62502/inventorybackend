@@ -324,6 +324,11 @@ const ensureSubvendorTables = async (): Promise<void> => {
     await sequelize.query(
       'CREATE INDEX IF NOT EXISTS subvendor_leaser_payments_vendor_idx ON subvendor_leaser_payments (vendor_id, sort_order);'
     );
+    // §CZ — Vendor leaser Debit / Credit (missing → Debit; legacy rows count as Debit).
+    await sequelize.query(`
+      ALTER TABLE subvendor_leaser_payments
+        ADD COLUMN IF NOT EXISTS entry_type VARCHAR(16) NOT NULL DEFAULT 'Debit';
+    `);
     await sequelize.query(`
       CREATE TABLE IF NOT EXISTS subvendor_bills (
         id              TEXT PRIMARY KEY,

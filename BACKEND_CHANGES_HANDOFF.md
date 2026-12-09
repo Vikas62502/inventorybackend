@@ -143,6 +143,7 @@
 | 131 | High | Step OTP timeline: store `stepLabel`, history table, echo `stepOtpVerifications[]` | **Done** | §104 / REQUIRED §CW / FE §93 / §CX / `BACKEND_STEP_OTP_TIMELINE.ts` |
 | 132 | High | Account PI upload: full list on POST + echo on quotation reads; wider write access | **Done** | §105 / REQUIRED §CX / `BACKEND_ACCOUNT_PI_UPLOAD.md` |
 | 133 | High | Site-addition expenses: dealer/visitor/installation/metering/final stages, submit + Accounts verify, echo, pending-only | **Done** | §106 / REQUIRED §CY / FE §94 / `BACKEND_SITE_ADDITION_EXPENSES.ts` |
+| 134 | High | Vendor leaser Debit/Credit (`entry_type`); leaser_paid = Debit − Credit | **Done** | §107 / REQUIRED §CZ / FE §95 / `BACKEND_SUBVENDOR_LEASER.ts` |
 
 **Deploy before QA:**
 
@@ -4079,3 +4080,15 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **Stage approvals create PENDING rows:** installer upload (`extraExpensesJson`), metering `approve | send_to_mco | mark_completed` (`meteringExtraExpensesJson` / `metering_extra_expenses_json`), final approve (`finalConfirmationExtraExpensesJson` / `final_confirmation_extra_expenses_json`, accepted by `baldevDecisionSchema`). Nothing is auto-approved.
 - **DB:** `quotation_site_addition_expenses` created in `config/sequelizeBootstrap.ts` with the 5-stage CHECK + `verification`, `submitted_by_*`, `verified_*`, `verify_remarks`; index `(quotation_id, stage)`. **Existing rows decision:** legacy `quotations.extraExpensesJson` lines are imported once as `installation` / **pending** (Accounts re-verifies; matches the FE treating old browser rows as pending).
 - Verified against dev with minted JWTs: submit → pending, other-stage 403, other dealer 403, dealer verify 403, admin approve → totals move pending→approved, unchanged resubmit keeps decision, changed resubmit resets, empty stage verify 404 (test rows removed).
+
+---
+
+## 107. Vendor leaser Debit / Credit (`entry_type`) (**§CZ**) — Dec 9 2026
+
+**Status: implemented** — REQUIRED **§CZ** (FE notes **§95**) · `BACKEND_SUBVENDOR_LEASER.ts` · `models/SubvendorLeaserPayment.ts` · `utils/subvendorApi.ts` · `controllers/subvendorController.ts`
+
+- **Column:** `subvendor_leaser_payments.entry_type VARCHAR(16) NOT NULL DEFAULT 'Debit'` (bootstrap + migration `20261209120000-add-leaser-entry-type.js`). Model field `entryType`.
+- **PUT** `/admin/subvendors/:id/leaser` accepts `entryType` / `entry_type` (Debit | Credit; missing / unknown → Debit). Payment mode stays `paymentType` / `payment_type` / `type` → Cash|Bank|UPI|Cheque|Other (unknown → Cash); FE label change only — no new mode values.
+- **GET** echoes `entryType` + `entry_type` and `paymentType` + `payment_type` on each payment (plus legacy `type`).
+- **Totals:** `leaser_paid` / `currentBalance` / `totalPayment` = sum(Debit amounts) − sum(Credit amounts). Legacy rows without `entry_type` count as Debit. `leaserRemaining` still persisted as sent (office_outside bill-zero rule unchanged).
+- No backend change for Price set Brand removal (UI only).

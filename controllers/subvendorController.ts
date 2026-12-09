@@ -18,6 +18,7 @@ import {
   normalizeSubvendorKind,
   parseLedgerAmountPatch,
   parseLeaserPayments,
+  sumSignedLeaserAmounts,
   parseSubvendorBills,
   publicLeaserPayment,
   publicSubvendorBill,
@@ -398,8 +399,15 @@ const officeOutsideLeaserTotalsForVendor = async (
   return map.get(vendorId) || emptyOfficeOutsideLeaserTotals();
 };
 
-const sumLeaserAmounts = (rows: Array<{ amount: unknown }>): number =>
-  rows.reduce((total, row) => total + roundInr(row.amount), 0);
+/** §CZ — leaser_paid / currentBalance = Debit − Credit (not plain SUM). */
+const sumLeaserAmounts = (
+  rows: Array<{ amount?: unknown; entryType?: unknown; entry_type?: unknown; get?: Function }>
+): number => {
+  const plain = rows.map((row) =>
+    typeof row.get === 'function' ? (row.get({ plain: true }) as Record<string, unknown>) : row
+  );
+  return sumSignedLeaserAmounts(plain);
+};
 
 const leaserVendorPayload = (
   vendor: Subvendor,
@@ -525,7 +533,7 @@ export const getVendorLeaser = async (req: Request, res: Response): Promise<void
   }
 };
 
-/** PUT /admin/subvendors/:id/leaser — replace all payments; leaser_paid = SUM(amount). */
+/** PUT /admin/subvendors/:id/leaser — replace all payments; leaser_paid = Debit − Credit (§CZ). */
 export const replaceVendorLeaser = async (req: Request, res: Response): Promise<void> => {
   try {
     const vendor = await resolveLeaserVendor(req.params.id);
@@ -541,7 +549,8 @@ export const replaceVendorLeaser = async (req: Request, res: Response): Promise<
     const body = (req.body && !Array.isArray(req.body) ? req.body : {}) as Record<string, unknown>;
     const remainingRaw = body.leaserRemaining !== undefined ? body.leaserRemaining : body.leaser_remaining;
     const updatedBy = req.dealer?.id || req.user?.id || null;
-    const leaserPaid = parsed.payments.reduce((total, p) => total + p.amount, 0);
+    // §CZ — Debit +amount, Credit −amount (legacy / missing entryType = Debit).
+    const leaserPaid = sumSignedLeaserAmounts(parsed.payments);
     let remainingPatch: number | undefined;
     if (remainingRaw !== undefined) {
       remainingPatch = roundInr(remainingRaw);
@@ -575,6 +584,7 @@ export const replaceVendorLeaser = async (req: Request, res: Response): Promise<
               'date',
               'amount',
               'type',
+              'entryType',
               'remark',
               'customerIds',
               'sortOrder',
@@ -587,7 +597,7 @@ export const replaceVendorLeaser = async (req: Request, res: Response): Promise<
       for (const otherVendorId of new Set(movedFrom.map((row) => row.vendorId))) {
         const remainingRows = await SubvendorLeaserPayment.findAll({
           where: { vendorId: otherVendorId },
-          attributes: ['amount'],
+          attributes: ['amount', 'entryType'],
           transaction
         });
         await Subvendor.update(

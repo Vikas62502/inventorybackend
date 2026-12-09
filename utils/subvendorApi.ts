@@ -29,6 +29,50 @@ export const roundInr = (value: unknown): number => {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 };
 
+/** Signed INR total (Debit − Credit) may be negative; do not clamp with roundInr. */
+export const roundInrSigned = (value: unknown): number => {
+  const n = Math.round(Number(value) || 0);
+  return Number.isFinite(n) ? n : 0;
+};
+
+export const LEASER_PAYMENT_TYPES = ['Cash', 'Bank', 'UPI', 'Cheque', 'Other'] as const;
+export type LeaserEntryType = 'Debit' | 'Credit';
+
+/** Missing / unknown → Debit. Accepts Credit / Cr / C. */
+export const normalizeLeaserEntryType = (raw: unknown): LeaserEntryType => {
+  const text = String(raw ?? '').trim().toLowerCase();
+  if (text === 'credit' || text === 'cr' || text === 'c') return 'Credit';
+  return 'Debit';
+};
+
+/** Payment mode: Cash | Bank | UPI | Cheque | Other. Unknown → Cash. */
+export const normalizeLeaserPaymentType = (raw: unknown): string => {
+  const text = String(raw ?? '').trim();
+  const hit = LEASER_PAYMENT_TYPES.find((t) => t.toLowerCase() === text.toLowerCase());
+  return hit || 'Cash';
+};
+
+/** Debit = +amount (paid out). Credit = −amount (adds back to remaining). */
+export const leaserPaymentSignedAmount = (
+  amount: unknown,
+  entryType: unknown
+): number => {
+  const n = roundInr(amount);
+  return normalizeLeaserEntryType(entryType) === 'Credit' ? -n : n;
+};
+
+/** leaser_paid = sum(Debit) − sum(Credit). Legacy / missing entry_type counts as Debit. */
+export const sumSignedLeaserAmounts = (
+  rows: Array<{ amount?: unknown; entryType?: unknown; entry_type?: unknown; type?: unknown }>
+): number =>
+  roundInrSigned(
+    rows.reduce(
+      (total, row) =>
+        total + leaserPaymentSignedAmount(row.amount, row.entryType ?? row.entry_type),
+      0
+    )
+  );
+
 const str = (value: unknown): string => (value == null ? '' : String(value).trim());
 
 /** Profit ratio is a percent 0–100 with two decimals. Missing / invalid → 0. */
@@ -234,7 +278,10 @@ export type LeaserPaymentInput = {
   id?: string;
   date: string | null;
   amount: number;
+  /** Payment mode (Cash|Bank|UPI|Cheque|Other) — stored in column `type`. */
   type: string;
+  /** Debit | Credit — stored in column `entry_type` (§CZ). */
+  entryType: LeaserEntryType;
   remark: string;
   customerIds: string[];
   sortOrder: number;
@@ -263,7 +310,8 @@ export const parseLeaserPayments = (
       ...(id ? { id } : {}),
       date,
       amount: roundInr(row.amount),
-      type: str(row.type ?? row.paymentType ?? row.payment_type).slice(0, 64),
+      type: normalizeLeaserPaymentType(row.type ?? row.paymentType ?? row.payment_type),
+      entryType: normalizeLeaserEntryType(row.entryType ?? row.entry_type ?? row.debitCredit ?? row.debit_credit),
       remark: str(row.remark ?? row.remarks ?? row.note),
       customerIds: parseCustomerIds(row.customerIds ?? row.customer_ids),
       sortOrder: Number.isInteger(sortRaw) && sortRaw > 0 ? sortRaw : i + 1
@@ -286,6 +334,8 @@ export const publicLeaserPayment = (row: RowLike) => {
   const sortOrder = Number(row.sortOrder ?? row.sort_order) || 0;
   const amount = roundInr(row.amount);
   const date = toDateOnlyOrNull(row.date);
+  const paymentType = normalizeLeaserPaymentType(row.paymentType ?? row.payment_type ?? row.type);
+  const entryType = normalizeLeaserEntryType(row.entryType ?? row.entry_type);
   return {
     id: row.id,
     vendorId,
@@ -294,7 +344,11 @@ export const publicLeaserPayment = (row: RowLike) => {
     paymentDate: date,
     payment_date: date,
     amount,
-    type: row.type || '',
+    type: paymentType,
+    paymentType,
+    payment_type: paymentType,
+    entryType,
+    entry_type: entryType,
     remark: row.remark || '',
     customerIds,
     customer_ids: customerIds,
