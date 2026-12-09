@@ -28,6 +28,9 @@ interface OfficeOutsideRecordAttributes {
   slipItems: unknown[] | null;
   slipNotes: string;
   notes: string;
+  /** §DB — Accounts PI object keys (presigned on read). */
+  piUploadUrls: string[];
+  piUploadUrl: string | null;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt?: Date;
@@ -58,6 +61,8 @@ interface OfficeOutsideRecordCreationAttributes
     | 'slipItems'
     | 'slipNotes'
     | 'notes'
+    | 'piUploadUrls'
+    | 'piUploadUrl'
     | 'createdBy'
     | 'updatedBy'
     | 'createdAt'
@@ -89,6 +94,8 @@ class OfficeOutsideRecord
   public slipItems!: unknown[] | null;
   public slipNotes!: string;
   public notes!: string;
+  public piUploadUrls!: string[];
+  public piUploadUrl!: string | null;
   public createdBy!: string | null;
   public updatedBy!: string | null;
   public readonly createdAt!: Date;
@@ -97,7 +104,8 @@ class OfficeOutsideRecord
 
 OfficeOutsideRecord.init(
   {
-    id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+    // §DA — Quotation ID is OO-XXXXXXXX (STRING), never UUIDV4 default.
+    id: { type: DataTypes.STRING(64), primaryKey: true },
     vendorId: { type: DataTypes.UUID, allowNull: true, field: 'vendor_id' },
     customerName: {
       type: DataTypes.STRING(255),
@@ -179,6 +187,13 @@ OfficeOutsideRecord.init(
     slipItems: { type: DataTypes.JSONB, allowNull: true, field: 'slip_items' },
     slipNotes: { type: DataTypes.TEXT, allowNull: false, defaultValue: '', field: 'slip_notes' },
     notes: { type: DataTypes.TEXT, allowNull: false, defaultValue: '' },
+    piUploadUrls: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: [],
+      field: 'pi_upload_urls'
+    },
+    piUploadUrl: { type: DataTypes.TEXT, allowNull: true, field: 'pi_upload_url' },
     createdBy: { type: DataTypes.STRING(50), allowNull: true, field: 'created_by' },
     updatedBy: { type: DataTypes.STRING(50), allowNull: true, field: 'updated_by' }
   },

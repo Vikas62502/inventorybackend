@@ -50,7 +50,8 @@ OfficeOutsideLedger.init(
   {
     id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
     recordId: {
-      type: DataTypes.UUID,
+      // §DA — matches office_outside_records.id (OO-* STRING, or legacy UUID text).
+      type: DataTypes.STRING(64),
       allowNull: false,
       unique: true,
       field: 'record_id'

@@ -3214,6 +3214,18 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 
 `entry_type` column (default Debit); PUT stores Debit|Credit; GET echoes `entryType`/`entry_type`; `leaser_paid` = Debit − Credit. Payment mode unchanged (Cash/Bank/UPI/Cheque/Other).
 
+## §DA — Office Outside unique Quotation ID (`OO-XXXXXXXX`) — Dec 9 2026
+
+**Status: implemented** — HANDOFF **§108** · `BACKEND_OFFICE_OUTSIDE.ts`
+
+`office_outside_records.id` is STRING(64); create accepts/generates `OO-XXXXXXXX`; GET echoes OO- ids (never bare UUID); legacy UUID rows backfilled.
+
+## §DB — Office Outside Accounts PI upload — Dec 9 2026
+
+**Status: implemented** — HANDOFF **§109** · `BACKEND_OFFICE_OUTSIDE.ts`
+
+`POST/PATCH /admin/office-outside/:id/pi-upload` persists PI under the OO record id; columns `pi_upload_urls` / `pi_upload_url`; S3 `office-outside-pi/{id}/…`; GET echoes `piUploadUrls`.
+
 ---
 
 ## File index (May–June 2026 handoff)
@@ -3249,4 +3261,5 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 | `BACKEND_ACCOUNT_PI_UPLOAD.md` | Account PI upload echo + permissions (§CX) |
 | `BACKEND_SITE_ADDITION_EXPENSES.ts` | Site-addition expenses, 5 stages + Accounts verify (§CY / FE §94) |
 | `BACKEND_SUBVENDOR_LEASER.ts` | Vendor leaser Debit/Credit entry_type (§CZ / FE §95) |
+| `BACKEND_OFFICE_OUTSIDE.ts` | Office Outside OO-XXXXXXXX (§DA) + Accounts PI upload (§DB / FE §97) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

@@ -11,6 +11,10 @@ import {
 } from './quotationPaymentPhases';
 import { toDateOnly } from './dateOnly';
 import { readBankFeesFromRow } from './bankFees';
+import {
+  persistableMediaReference,
+  resolveBrowsableMediaUrlMap
+} from './s3Service';
 
 export const OFFICE_OUTSIDE_FILE_TYPES = ['loan', 'cash', 'mix'] as const;
 export type OfficeOutsideFileTypeValue = (typeof OFFICE_OUTSIDE_FILE_TYPES)[number];
@@ -24,7 +28,8 @@ export const OFFICE_OUTSIDE_ERROR_CODES = {
   RECORD_404: 'OO_404',
   OO_VENDOR_REQUIRED: 'OO_VENDOR_REQUIRED',
   SUBVENDOR_404: 'SUBVENDOR_404',
-  OO_DUPLICATE_CUSTOMER: 'OO_DUPLICATE_CUSTOMER'
+  OO_DUPLICATE_CUSTOMER: 'OO_DUPLICATE_CUSTOMER',
+  OO_DUPLICATE_ID: 'OO_DUPLICATE_ID'
 } as const;
 
 /** Office Inside GST: (proposal − PI) × 8.9% when PI > 0, else 0. */
@@ -101,15 +106,83 @@ export const normalizeOfficeOutsideMobile = (raw: unknown): string =>
 export const isTenDigitMobile = (mobile: unknown): boolean =>
   normalizeOfficeOutsideMobile(mobile).length === 10;
 
-/** Stable public id for leaser customer_ids: OO- + first 8 hex of the UUID. */
+/**
+ * §DA — Unique Quotation ID. Prefer stored OO-/QT- ids as-is.
+ * Legacy UUID PKs → OO- + first 8 hex. Never echo a bare UUID as the public id.
+ */
 export const officeOutsidePublicId = (id: unknown): string => {
-  const hex = String(id || '').replace(/-/g, '').slice(0, 8).toUpperCase();
+  const raw = String(id || '').trim();
+  if (!raw) return '';
+  if (/^(OO|QT)-[A-Z0-9]+$/i.test(raw)) return raw.toUpperCase();
+  const hex = raw.replace(/-/g, '').slice(0, 8).toUpperCase();
   return hex ? `OO-${hex}` : '';
 };
 
 export const parseOfficeOutsidePublicIdPrefix = (raw: unknown): string | null => {
-  const m = String(raw || '').trim().match(/^OO-([0-9A-Fa-f]{8})$/);
+  const m = String(raw || '').trim().match(/^OO-([0-9A-Fa-f]{8})$/i);
   return m ? m[1].toLowerCase() : null;
+};
+
+/** Unique Quotation ID — always OO- + 8 uppercase hex. Never a bare UUID. */
+export const newOfficeOutsideId = (): string => {
+  const hex =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase().slice(0, 8);
+  return `OO-${hex}`;
+};
+
+/** Accept FE-sent OO-… / QT-…; otherwise mint OO- + 8 hex. Never invent a UUID. */
+export const normalizeOfficeOutsideCreateId = (raw: unknown): string => {
+  const id = String(raw ?? '').trim();
+  if (/^(OO|QT)-[A-Z0-9]+$/i.test(id)) return id.toUpperCase();
+  return newOfficeOutsideId();
+};
+
+export const isOfficeOutsidePrefixedId = (raw: unknown): boolean =>
+  /^(OO|QT)-[A-Z0-9]+$/i.test(String(raw ?? '').trim());
+
+/** §DB — stored PI keys/urls from the OO record (never blob:/data:). */
+export const parseOfficeOutsidePiKeys = (row: Record<string, any> | null | undefined): string[] => {
+  if (!row) return [];
+  const multi = row.piUploadUrls ?? row.pi_upload_urls;
+  const out: string[] = [];
+  if (Array.isArray(multi)) {
+    for (const v of multi) {
+      const key = persistableMediaReference(v);
+      if (key) out.push(key);
+    }
+  }
+  if (!out.length) {
+    const one = persistableMediaReference(row.piUploadUrl ?? row.pi_upload_url);
+    if (one) out.push(one);
+  }
+  const seen = new Set<string>();
+  return out.filter((k) => (seen.has(k) ? false : (seen.add(k), true)));
+};
+
+export const officeOutsidePiApiFields = (urls: string[]) => {
+  const piUploadUrls = urls.filter((u) => /^https?:\/\//i.test(u));
+  const piUploadUrl = piUploadUrls[0] ?? null;
+  return {
+    piUploadUrl,
+    pi_upload_url: piUploadUrl,
+    piUploadUrls,
+    pi_upload_urls: piUploadUrls
+  };
+};
+
+/** Presign stored keys → browsable https URLs. Never throws. */
+export const resolveOfficeOutsidePiFields = async (
+  keys: string[]
+): Promise<ReturnType<typeof officeOutsidePiApiFields>> => {
+  try {
+    const urlMap = await resolveBrowsableMediaUrlMap(keys);
+    const urls = keys.map((k) => urlMap.get(k.trim()) || null).filter((u): u is string => !!u);
+    return officeOutsidePiApiFields(urls);
+  } catch {
+    return officeOutsidePiApiFields([]);
+  }
 };
 
 const str = (value: unknown): string => (value == null ? '' : String(value).trim());
@@ -322,7 +395,11 @@ export const officeOutsideLoanCashAmounts = (row: {
 type RowLike = Record<string, any>;
 
 export const publicOfficeOutsideRecord = (row: RowLike) => {
-  const id = String(row.id || '');
+  const rawId = String(row.id || '');
+  // §DA — never return a bare UUID as Quotation ID; prefer stored OO-/QT- or derived OO-{8 hex}.
+  const id = /^(OO|QT)-[A-Z0-9]+$/i.test(rawId)
+    ? rawId.toUpperCase()
+    : officeOutsidePublicId(rawId) || rawId;
   const vendorId = row.vendorId || row.vendor_id || null;
   const vendorName = row.vendor?.name ?? row.vendorName ?? row.vendor_name ?? null;
   const customerName = row.customerName || row.customer_name || '';
@@ -366,7 +443,7 @@ export const publicOfficeOutsideRecord = (row: RowLike) => {
           ? 'pending'
           : 'partial'
         : paymentStatus;
-  const publicId = officeOutsidePublicId(id);
+  const publicId = officeOutsidePublicId(rawId) || id;
   const slipItems = Array.isArray(row.slipItems)
     ? row.slipItems
     : Array.isArray(row.slip_items)
@@ -453,6 +530,8 @@ export const publicOfficeOutsideRecord = (row: RowLike) => {
     slipNotes,
     slip_notes: slipNotes,
     notes: row.notes || '',
+    // §DB — filled with browsable URLs by recordPayload / list (keys live on the row).
+    ...officeOutsidePiApiFields([]),
     createdAt,
     created_at: createdAt,
     updatedAt,

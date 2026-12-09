@@ -144,6 +144,8 @@
 | 132 | High | Account PI upload: full list on POST + echo on quotation reads; wider write access | **Done** | §105 / REQUIRED §CX / `BACKEND_ACCOUNT_PI_UPLOAD.md` |
 | 133 | High | Site-addition expenses: dealer/visitor/installation/metering/final stages, submit + Accounts verify, echo, pending-only | **Done** | §106 / REQUIRED §CY / FE §94 / `BACKEND_SITE_ADDITION_EXPENSES.ts` |
 | 134 | High | Vendor leaser Debit/Credit (`entry_type`); leaser_paid = Debit − Credit | **Done** | §107 / REQUIRED §CZ / FE §95 / `BACKEND_SUBVENDOR_LEASER.ts` |
+| 135 | High | Office Outside unique Quotation ID `OO-XXXXXXXX` (STRING PK, create + backfill) | **Done** | §108 / REQUIRED §DA / FE §96 / `BACKEND_OFFICE_OUTSIDE.ts` |
+| 136 | High | Office Outside Accounts PI upload on OO id (`pi_upload_urls`, S3 `office-outside-pi/…`) | **Done** | §109 / REQUIRED §DB / FE §97 / `BACKEND_OFFICE_OUTSIDE.ts` |
 
 **Deploy before QA:**
 
@@ -4092,3 +4094,25 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **GET** echoes `entryType` + `entry_type` and `paymentType` + `payment_type` on each payment (plus legacy `type`).
 - **Totals:** `leaser_paid` / `currentBalance` / `totalPayment` = sum(Debit amounts) − sum(Credit amounts). Legacy rows without `entry_type` count as Debit. `leaserRemaining` still persisted as sent (office_outside bill-zero rule unchanged).
 - No backend change for Price set Brand removal (UI only).
+
+---
+
+## 108. Office Outside unique Quotation ID (`OO-XXXXXXXX`) (**§DA**) — Dec 9 2026
+
+**Status: implemented** — REQUIRED **§DA** (FE notes **§96**) · `BACKEND_OFFICE_OUTSIDE.ts` ("CHANGELOG Dec 9 2026") · `models/OfficeOutsideRecord.ts` · `utils/officeOutsideApi.ts` · `controllers/officeOutsideController.ts`
+
+- **PK:** `office_outside_records.id` is `STRING(64)` / `VARCHAR(64)` — no `UUIDV4` default. `office_outside_ledger.record_id` matches.
+- **Create** `POST /admin/office-outside`: `id = normalizeOfficeOutsideCreateId(body.id)` — accept FE `OO-…` / `QT-…`, else mint `OO-` + 8 uppercase hex. Never invent a UUID. Client-sent id that already exists → **409** `OO_DUPLICATE_ID`; server-mint collision regenerates once. Mobile unique upsert unchanged.
+- **GET** list / by id echo `id` as `OO-…` (bare UUID never returned). Search ILIKE includes id. `:id` routes accept OO-* and legacy UUID (exact PK, OO→UUID prefix match, UUID→OO-{first8} after backfill).
+- **Backfill:** legacy UUID rows rewritten to `OO-` + first 8 hex (12 hex on collision); ledger `record_id` + leaser/bill `customer_ids` updated in bootstrap / migration `20261209140000-office-outside-oo-string-id.js`.
+
+---
+
+## 109. Office Outside Accounts PI upload (**§DB**) — Dec 9 2026
+
+**Status: implemented** — REQUIRED **§DB** (FE notes **§97**) · `BACKEND_OFFICE_OUTSIDE.ts` · `controllers/officeOutsideController.ts` (`uploadOfficeOutsidePi`) · `routes/adminRoutes.ts`
+
+- **Columns:** `office_outside_records.pi_upload_urls` JSONB default `[]`, `pi_upload_url` TEXT. Model `piUploadUrls` / `piUploadUrl`.
+- **Route:** `POST|PATCH /admin/office-outside/:id/pi-upload` (+ `/pi-documents` alias), multipart repeatable `piUpload`, `existingPiUploadUrlsJson`, `replacePiUploads`. Auth: admin / Accounts (`authorizeAdminOrAccounts`). `:id` accepts OO-* and legacy UUID via `loadRecord`.
+- **Storage:** S3 keys under `office-outside-pi/{recordId}/…` (DB stores keys; reads re-presign). Removals with `replacePiUploads=true` delete orphaned S3 objects. Does **not** require a dealer `quotations` row.
+- **Echo:** `piUploadUrls` / `piUploadUrl` (+ snake_case) on GET list + by id (including `?status=sent`).

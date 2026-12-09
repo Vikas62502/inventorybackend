@@ -361,7 +361,7 @@ const ensureOfficeOutsideTables = async (): Promise<void> => {
   try {
     await sequelize.query(`
       CREATE TABLE IF NOT EXISTS office_outside_records (
-        id                    UUID PRIMARY KEY,
+        id                    VARCHAR(64) PRIMARY KEY,
         vendor_id             UUID NULL REFERENCES subvendors(id) ON DELETE SET NULL,
         customer_name         VARCHAR(255) NOT NULL DEFAULT '',
         customer_mobile       VARCHAR(32)  NOT NULL DEFAULT '',
@@ -388,7 +388,7 @@ const ensureOfficeOutsideTables = async (): Promise<void> => {
     await sequelize.query(`
       CREATE TABLE IF NOT EXISTS office_outside_ledger (
         id               UUID PRIMARY KEY,
-        record_id        UUID NOT NULL UNIQUE REFERENCES office_outside_records(id) ON DELETE CASCADE,
+        record_id        VARCHAR(64) NOT NULL UNIQUE REFERENCES office_outside_records(id) ON DELETE CASCADE,
         vendor_id        UUID NULL REFERENCES subvendors(id) ON DELETE SET NULL,
         loan_amount      NUMERIC(14, 2) NOT NULL DEFAULT 0,
         received_amount  NUMERIC(14, 2) NOT NULL DEFAULT 0,
@@ -493,6 +493,137 @@ const ensureOfficeOutsideTables = async (): Promise<void> => {
       CREATE UNIQUE INDEX IF NOT EXISTS office_outside_mobile_unique
         ON office_outside_records (customer_mobile)
         WHERE length(customer_mobile) = 10;
+    `);
+    // §DB — Accounts PI uploads on OO quotation id.
+    await sequelize.query(`
+      ALTER TABLE office_outside_records
+        ADD COLUMN IF NOT EXISTS pi_upload_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS pi_upload_url TEXT;
+    `);
+    // §DA — Quotation ID is STRING OO-XXXXXXXX (not UUID). Alter PK + ledger FK, then
+    // backfill legacy UUID rows to OO-{first 8 hex} so SPA never shows a bare UUID.
+    await sequelize.query(`
+      DO $$
+      DECLARE
+        fk_name text;
+      BEGIN
+        SELECT conname INTO fk_name
+          FROM pg_constraint
+         WHERE confrelid = 'office_outside_records'::regclass
+           AND contype = 'f'
+           AND conrelid = 'office_outside_ledger'::regclass
+         LIMIT 1;
+        IF fk_name IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE office_outside_ledger DROP CONSTRAINT %I', fk_name);
+        END IF;
+
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+           WHERE table_name = 'office_outside_records' AND column_name = 'id'
+             AND data_type = 'uuid'
+        ) THEN
+          ALTER TABLE office_outside_records ALTER COLUMN id TYPE VARCHAR(64) USING id::text;
+        ELSIF EXISTS (
+          SELECT 1 FROM information_schema.columns
+           WHERE table_name = 'office_outside_records' AND column_name = 'id'
+        ) THEN
+          ALTER TABLE office_outside_records ALTER COLUMN id TYPE VARCHAR(64) USING id::text;
+        END IF;
+
+        BEGIN
+          ALTER TABLE office_outside_records ALTER COLUMN id DROP DEFAULT;
+        EXCEPTION WHEN others THEN NULL;
+        END;
+
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+           WHERE table_name = 'office_outside_ledger' AND column_name = 'record_id'
+        ) THEN
+          ALTER TABLE office_outside_ledger ALTER COLUMN record_id TYPE VARCHAR(64) USING record_id::text;
+        END IF;
+
+        -- Legacy UUID PKs → OO-XXXXXXXX (first 8 hex; collisions use 12 hex). One map keeps ledger in sync.
+        WITH map AS (
+          SELECT id AS old_id,
+                 'OO-' || UPPER(LEFT(REPLACE(id, '-', ''), 8)) AS short_id,
+                 'OO-' || UPPER(LEFT(REPLACE(id, '-', ''), 12)) AS long_id
+            FROM office_outside_records
+           WHERE id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-'
+        ),
+        picked AS (
+          SELECT old_id,
+                 CASE
+                   WHEN COUNT(*) OVER (PARTITION BY short_id) > 1 THEN long_id
+                   ELSE short_id
+                 END AS new_id
+            FROM map
+        )
+        UPDATE office_outside_ledger l
+           SET record_id = p.new_id
+          FROM picked p
+         WHERE l.record_id = p.old_id;
+
+        WITH map AS (
+          SELECT id AS old_id,
+                 'OO-' || UPPER(LEFT(REPLACE(id, '-', ''), 8)) AS short_id,
+                 'OO-' || UPPER(LEFT(REPLACE(id, '-', ''), 12)) AS long_id
+            FROM office_outside_records
+           WHERE id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-'
+        ),
+        picked AS (
+          SELECT old_id,
+                 CASE
+                   WHEN COUNT(*) OVER (PARTITION BY short_id) > 1 THEN long_id
+                   ELSE short_id
+                 END AS new_id
+            FROM map
+        )
+        UPDATE office_outside_records r
+           SET id = p.new_id
+          FROM picked p
+         WHERE r.id = p.old_id;
+
+        -- Rewrite leaser / bill customer_ids that still hold the old UUID.
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'subvendor_leaser_payments') THEN
+          UPDATE subvendor_leaser_payments p
+             SET customer_ids = (
+               SELECT COALESCE(jsonb_agg(
+                 CASE
+                   WHEN jsonb_typeof(value) = 'string'
+                        AND (value #>> '{}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-'
+                   THEN to_jsonb(('OO-' || UPPER(LEFT(REPLACE(value #>> '{}', '-', ''), 8)))::text)
+                   ELSE value
+                 END
+               ), '[]'::jsonb)
+               FROM jsonb_array_elements(COALESCE(p.customer_ids, '[]'::jsonb)) AS t(value)
+             )
+           WHERE p.customer_ids::text ~* '[0-9a-f]{8}-[0-9a-f]{4}-';
+        END IF;
+
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'subvendor_bills') THEN
+          UPDATE subvendor_bills p
+             SET customer_ids = (
+               SELECT COALESCE(jsonb_agg(
+                 CASE
+                   WHEN jsonb_typeof(value) = 'string'
+                        AND (value #>> '{}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-'
+                   THEN to_jsonb(('OO-' || UPPER(LEFT(REPLACE(value #>> '{}', '-', ''), 8)))::text)
+                   ELSE value
+                 END
+               ), '[]'::jsonb)
+               FROM jsonb_array_elements(COALESCE(p.customer_ids, '[]'::jsonb)) AS t(value)
+             )
+           WHERE p.customer_ids::text ~* '[0-9a-f]{8}-[0-9a-f]{4}-';
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'office_outside_ledger_record_id_fkey'
+        ) THEN
+          ALTER TABLE office_outside_ledger
+            ADD CONSTRAINT office_outside_ledger_record_id_fkey
+            FOREIGN KEY (record_id) REFERENCES office_outside_records(id) ON DELETE CASCADE;
+        END IF;
+      END $$;
     `);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

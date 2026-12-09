@@ -1,4 +1,5 @@
 import express, { Router } from 'express';
+import multer, { MulterError } from 'multer';
 import {
   getAllQuotations,
   getAdminQuotationById,
@@ -45,7 +46,8 @@ import {
   listOfficeOutsideLedger,
   getOfficeOutsideLedger,
   updateOfficeOutsideLedger,
-  updateOfficeOutsidePaymentDetails
+  updateOfficeOutsidePaymentDetails,
+  uploadOfficeOutsidePi
 } from '../controllers/officeOutsideController';
 import {
   updateQuotationInstallationRelease,
@@ -245,6 +247,101 @@ router.get('/office-outside', authorizeAdminOrAccounts, listOfficeOutside);
 router.post('/office-outside', authorizeAdminOrAccounts, createOfficeOutside);
 router.get('/office-outside/:id', authorizeAdminOrAccounts, getOfficeOutside);
 router.patch('/office-outside/:id', authorizeAdminOrAccounts, updateOfficeOutside);
+
+/** §DB — Accounts PI upload on Office Outside quotation id (multipart, same as quotations PI). */
+const OO_PI_MAX_BYTES = 25 * 1024 * 1024;
+const OO_PI_MAX_COUNT = 20;
+const officeOutsidePiMulter = multer({
+  storage: multer.memoryStorage(),
+  fileFilter: (_req, file, cb) => {
+    try {
+      const original = String(file.originalname || '');
+      const lowerName = original.toLowerCase();
+      const extOk = /\.(pdf|jpe?g|png|webp|gif|heic|heif)$/.test(lowerName);
+      const mime = String(file.mimetype || '').toLowerCase();
+      const isPdf = mime === 'application/pdf' || (extOk && lowerName.endsWith('.pdf'));
+      const isImgExt = /\.(jpe?g|png|webp|gif|heic|heif)$/.test(lowerName);
+      const allowedImageMimes = new Set([
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'image/gif',
+        'image/heic',
+        'image/heif'
+      ]);
+      const mimeOk =
+        (isPdf && (mime === 'application/pdf' || mime === 'application/octet-stream' || mime === '')) ||
+        (isImgExt &&
+          (allowedImageMimes.has(mime) || mime === 'application/octet-stream' || mime === ''));
+      if (extOk && mimeOk) {
+        cb(null, true);
+        return;
+      }
+      cb(new Error('Only PDF or images (.pdf, .jpg/.jpeg, .png, .webp, .gif, .heic/.heif) are allowed'));
+    } catch {
+      cb(new Error('Only PDF or images are allowed'));
+    }
+  },
+  limits: { fileSize: OO_PI_MAX_BYTES, files: OO_PI_MAX_COUNT }
+});
+
+const handleOfficeOutsidePiMultipart = (
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void => {
+  officeOutsidePiMulter.array('piUpload', OO_PI_MAX_COUNT)(req, res, (err?: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    const e = err as MulterError;
+    if ((e as any).code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({
+        success: false,
+        error: { code: 'VAL_001', message: 'One or more PI files exceed the maximum upload size' }
+      });
+      return;
+    }
+    if ((e as any).code === 'LIMIT_FILE_COUNT') {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VAL_001', message: 'Too many PI files in this request (max 20)' }
+      });
+      return;
+    }
+    res.status(400).json({
+      success: false,
+      error: { code: 'VAL_002', message: (err as any)?.message || 'Invalid piUpload files' }
+    });
+  });
+};
+
+router.post(
+  '/office-outside/:id/pi-upload',
+  authorizeAdminOrAccounts,
+  handleOfficeOutsidePiMultipart,
+  uploadOfficeOutsidePi
+);
+router.post(
+  '/office-outside/:id/pi-documents',
+  authorizeAdminOrAccounts,
+  handleOfficeOutsidePiMultipart,
+  uploadOfficeOutsidePi
+);
+router.patch(
+  '/office-outside/:id/pi-upload',
+  authorizeAdminOrAccounts,
+  handleOfficeOutsidePiMultipart,
+  uploadOfficeOutsidePi
+);
+router.patch(
+  '/office-outside/:id/pi-documents',
+  authorizeAdminOrAccounts,
+  handleOfficeOutsidePiMultipart,
+  uploadOfficeOutsidePi
+);
+
 router.delete('/office-outside/:id', authorizeAdminOrAccounts, deleteOfficeOutside);
 
 // All routes below require admin authorization

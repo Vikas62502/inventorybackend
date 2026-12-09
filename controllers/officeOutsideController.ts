@@ -9,19 +9,34 @@ import { logError } from '../utils/loggerHelper';
 import { isUuid, parseLedgerAmountPatch, roundInr } from '../utils/subvendorApi';
 import { normalizePaymentModeInput } from '../utils/paymentMode';
 import {
+  OFFICE_OUTSIDE_ERROR_CODES,
   applyOfficeOutsideLedgerAmounts,
   echoOfficeOutsideLoanCash,
-  officeOutsideLoanCashAmounts,
+  isOfficeOutsidePrefixedId,
   isTenDigitMobile,
+  newOfficeOutsideId,
+  normalizeOfficeOutsideCreateId,
   normalizeOfficeOutsideMobile,
-  OFFICE_OUTSIDE_ERROR_CODES,
   normalizeOfficeOutsidePhases,
+  officeOutsideLoanCashAmounts,
+  officeOutsidePiApiFields,
+  officeOutsidePublicId,
+  parseOfficeOutsidePiKeys,
   parseOfficeOutsidePublicIdPrefix,
   parseOfficeOutsideRecordPatch,
   paymentStatusFromPhases,
   publicOfficeOutsideLedger,
-  publicOfficeOutsideRecord
+  publicOfficeOutsideRecord,
+  resolveOfficeOutsidePiFields
 } from '../utils/officeOutsideApi';
+import { deleteFileFromS3IfExists } from '../middleware/upload';
+import {
+  persistableMediaReference,
+  resolveBrowsableMediaUrls,
+  uploadBufferToS3Key
+} from '../utils/s3Service';
+import { v4 as uuidv4 } from 'uuid';
+import path from 'path';
 import { echoAccountsPaidAmount } from '../utils/quotationPaymentPhases';
 import {
   parseBankFeesAmount,
@@ -65,20 +80,41 @@ const findOfficeOutsideVendor = async (vendorId: string | null | undefined) => {
   return { ok: true as const, vendor };
 };
 
-/** UUID PK first (Rajkumar Saini / 2e5620c8-…), then OO-XXXXXXXX. Never 404 only because id is not OO-. */
+/**
+ * §DA — accept OO-* / QT-* and legacy UUID PKs.
+ * Exact PK first; OO-XXXXXXXX also matches a legacy UUID that starts with those hex digits;
+ * a UUID still resolves after backfill via OO-{first8}.
+ */
 const loadRecord = async (id: string) => {
   const raw = String(id || '').trim();
   if (!raw) return null;
-  if (isUuid(raw)) return OfficeOutsideRecord.findByPk(raw, { include: recordInclude });
+  const include = { include: recordInclude };
+  let row: OfficeOutsideRecord | null = await OfficeOutsideRecord.findByPk(raw, include as any);
+  if (row) return row;
+  const upper = raw.toUpperCase();
+  if (upper !== raw) {
+    row = await OfficeOutsideRecord.findByPk(upper, include as any);
+    if (row) return row;
+  }
   const prefix = parseOfficeOutsidePublicIdPrefix(raw);
-  if (!prefix) return null;
-  return OfficeOutsideRecord.findOne({
-    where: Sequelize.where(
-      Sequelize.cast(Sequelize.col('OfficeOutsideRecord.id'), 'text'),
-      { [Op.iLike]: `${prefix}-%` }
-    ),
-    include: recordInclude
-  });
+  if (prefix) {
+    row = await OfficeOutsideRecord.findOne({
+      where: Sequelize.where(
+        Sequelize.cast(Sequelize.col('OfficeOutsideRecord.id'), 'text'),
+        { [Op.iLike]: `${prefix}-%` }
+      ),
+      include: recordInclude
+    });
+    if (row) return row;
+  }
+  if (isUuid(raw)) {
+    const oo = officeOutsidePublicId(raw);
+    if (oo) {
+      row = await OfficeOutsideRecord.findByPk(oo, include as any);
+      if (row) return row;
+    }
+  }
+  return null;
 };
 
 const notFound = (res: Response): void =>
@@ -118,8 +154,12 @@ const clearSentToOutside = async (row: OfficeOutsideRecord, actor: string | null
   return row;
 };
 
-const recordPayload = (row: OfficeOutsideRecord) =>
-  publicOfficeOutsideRecord(row.get({ plain: true }));
+const recordPayload = async (row: OfficeOutsideRecord) => {
+  const plain = row.get({ plain: true }) as Record<string, any>;
+  const base = publicOfficeOutsideRecord(plain);
+  const pi = await resolveOfficeOutsidePiFields(parseOfficeOutsidePiKeys(plain));
+  return { ...base, ...pi };
+};
 
 const ensureLedger = async (record: OfficeOutsideRecord, updatedBy: string | null) => {
   const [row] = await OfficeOutsideLedger.findOrCreate({
@@ -151,8 +191,8 @@ const isMobileUniqueError = (error: unknown): boolean => {
   return 'customerMobile' in fields || 'customer_mobile' in fields;
 };
 
-const duplicateCustomer = (res: Response, existing: OfficeOutsideRecord): void => {
-  const record = recordPayload(existing);
+const duplicateCustomer = async (res: Response, existing: OfficeOutsideRecord): Promise<void> => {
+  const record = await recordPayload(existing);
   res.status(409).json({
     success: false,
     error: {
@@ -257,7 +297,11 @@ export const listOfficeOutside = async (req: Request, res: Response): Promise<vo
           { customerName: { [Op.iLike]: like } },
           { customerMobile: { [Op.iLike]: like } },
           { city: { [Op.iLike]: like } },
-          { '$vendor.name$': { [Op.iLike]: like } }
+          { '$vendor.name$': { [Op.iLike]: like } },
+          Sequelize.where(
+            Sequelize.cast(Sequelize.col('OfficeOutsideRecord.id'), 'text'),
+            { [Op.iLike]: like }
+          )
         ]
       });
     }
@@ -285,7 +329,7 @@ export const listOfficeOutside = async (req: Request, res: Response): Promise<vo
         { type: QueryTypes.SELECT }
       )
     ]);
-    const records = rows.map(recordPayload);
+    const records = await Promise.all(rows.map((row) => recordPayload(row)));
     const countRow = countRows[0] || { total_count: 0, pending: 0, sent: 0, outside: 0 };
     const all = Number(countRow.total_count) || 0;
     const pending = Number(countRow.pending) || 0;
@@ -314,7 +358,7 @@ export const getOfficeOutside = async (req: Request, res: Response): Promise<voi
       notFound(res);
       return;
     }
-    const record = recordPayload(row);
+    const record = await recordPayload(row);
     res.status(200).json({ success: true, data: { record, item: record } });
   } catch (error) {
     logError('Get office-outside error', error, { id: req.params.id });
@@ -340,14 +384,14 @@ export const createOfficeOutside = async (req: Request, res: Response): Promise<
 
     const actor = actorId(req);
     const mobile = patch.customerMobile || '';
-    const respond = (row: OfficeOutsideRecord, created: boolean) => {
-      const record = recordPayload(row);
+    const respond = async (row: OfficeOutsideRecord, created: boolean) => {
+      const record = await recordPayload(row);
       res.status(created ? 201 : 200).json({ success: true, data: { record, item: record } });
     };
 
     const upsertExisting = async (existing: OfficeOutsideRecord) => {
       await persistRecordPatch(existing, patch as Record<string, unknown>, actor);
-      respond(existing, false);
+      await respond(existing, false);
     };
 
     if (isTenDigitMobile(mobile)) {
@@ -358,8 +402,21 @@ export const createOfficeOutside = async (req: Request, res: Response): Promise<
       }
     }
 
+    const bodyIdRaw = body.id ?? body.recordId ?? body.record_id ?? body.quotationId ?? body.quotation_id;
+    const clientSentPrefixedId = isOfficeOutsidePrefixedId(bodyIdRaw);
+    let createId = normalizeOfficeOutsideCreateId(bodyIdRaw);
+    const existingById = await OfficeOutsideRecord.findByPk(createId);
+    if (existingById) {
+      if (clientSentPrefixedId) {
+        fail(res, 409, OFFICE_OUTSIDE_ERROR_CODES.OO_DUPLICATE_ID, 'Office outside id already exists');
+        return;
+      }
+      createId = newOfficeOutsideId();
+    }
+
     try {
       const row = await OfficeOutsideRecord.create({
+        id: createId,
         vendorId: patch.vendorId ?? null,
         customerName,
         customerMobile: mobile,
@@ -379,7 +436,7 @@ export const createOfficeOutside = async (req: Request, res: Response): Promise<
       await ensureLedger(row, actor);
       await syncLoanCashToLedger(row, actor, { force: true });
       const loaded = await loadRecord(row.id);
-      respond(loaded || row, true);
+      await respond(loaded || row, true);
     } catch (error) {
       if (!isMobileUniqueError(error)) throw error;
       const existing = await findByTenDigitMobile(mobile);
@@ -419,7 +476,7 @@ export const updateOfficeOutside = async (req: Request, res: Response): Promise<
     if (patch.customerMobile !== undefined && isTenDigitMobile(patch.customerMobile)) {
       const other = await findByTenDigitMobile(patch.customerMobile);
       if (other && other.id !== row.id) {
-        duplicateCustomer(res, other);
+        await duplicateCustomer(res, other);
         return;
       }
     }
@@ -438,7 +495,7 @@ export const updateOfficeOutside = async (req: Request, res: Response): Promise<
       if (!isMobileUniqueError(error)) throw error;
       const other = await findByTenDigitMobile(String(patch.customerMobile || ''));
       if (other && other.id !== row.id) {
-        duplicateCustomer(res, other);
+        await duplicateCustomer(res, other);
         return;
       }
       fail(
@@ -449,7 +506,7 @@ export const updateOfficeOutside = async (req: Request, res: Response): Promise<
       );
       return;
     }
-    const record = recordPayload(row);
+    const record = await recordPayload(row);
     res.status(200).json({ success: true, data: { record, item: record } });
   } catch (error) {
     logError('Update office-outside error', error, { id: req.params.id });
@@ -501,7 +558,7 @@ export const sendOfficeOutsideToAccounts = async (req: Request, res: Response): 
       } as any);
       await row.reload({ include: recordInclude });
     }
-    const record = recordPayload(row);
+    const record = await recordPayload(row);
     res.status(200).json({ success: true, data: { record, item: record } });
   } catch (error) {
     logError('Send office-outside to accounts error', error, { id: req.params.id });
@@ -527,7 +584,7 @@ export const sendOfficeOutsideToOutside = async (req: Request, res: Response): P
       } as any);
       await row.reload({ include: recordInclude });
     }
-    const record = recordPayload(row);
+    const record = await recordPayload(row);
     res.status(200).json({ success: true, data: { record, item: record } });
   } catch (error) {
     logError('Send office-outside to outside error', error, { id: req.params.id });
@@ -544,7 +601,7 @@ export const retrieveOfficeOutsideFromAccounts = async (req: Request, res: Respo
       return;
     }
     await retrieveToPending(row, actorId(req));
-    const record = recordPayload(row);
+    const record = await recordPayload(row);
     res.status(200).json({ success: true, data: { record, item: record } });
   } catch (error) {
     logError('Retrieve office-outside from accounts error', error, { id: req.params.id });
@@ -573,7 +630,7 @@ export const saveOfficeOutsideSlip = async (req: Request, res: Response): Promis
     if (slipNotes !== undefined) values.slipNotes = slipNotes;
     await row.update(values as any);
     await row.reload({ include: recordInclude });
-    const record = recordPayload(row);
+    const record = await recordPayload(row);
     res.json({ success: true, data: { record, item: record } });
   } catch (error) {
     logError('Save office-outside slip error', error, { id: req.params.id });
@@ -786,7 +843,7 @@ export const updateOfficeOutsidePaymentDetails = async (req: Request, res: Respo
 
     await row.update(values as any);
     await row.reload({ include: recordInclude });
-    const record = recordPayload(row);
+    const record = await recordPayload(row);
     res.json({
       success: true,
       data: {
@@ -805,6 +862,175 @@ export const updateOfficeOutsidePaymentDetails = async (req: Request, res: Respo
     });
   } catch (error) {
     logError('Update office-outside payment details error', error, { id: req.params.id });
+    internalError(res);
+  }
+};
+
+
+/** §DB — S3 key: office-outside-pi/{OO-id}/{timestamp}-{uuid8}-{stem}{ext} */
+const buildOfficeOutsidePiS3Key = (recordId: string, originalName: string): string => {
+  const base = path.basename(String(originalName || '').trim() || 'pi');
+  const ext = path.extname(base).toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin';
+  const stem = (ext ? base.slice(0, -ext.length) : base)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-._]+|[-._]+$/g, '')
+    .slice(0, 80)
+    .replace(/[-._]+$/g, '') || 'pi';
+  return `office-outside-pi/${recordId}/${Date.now()}-${uuidv4().slice(0, 8)}-${stem}${ext}`;
+};
+
+const parseJsonStringArray = (raw: unknown): { values: string[]; error?: string } => {
+  if (raw === undefined || raw === null || raw === '') return { values: [] };
+  if (Array.isArray(raw)) {
+    return { values: raw.map((v) => String(v).trim()).filter(Boolean) };
+  }
+  if (typeof raw !== 'string') return { values: [], error: 'Expected a JSON array string' };
+  const trimmed = raw.trim();
+  if (!trimmed) return { values: [] };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) return { values: [], error: 'must be a JSON array' };
+    return { values: parsed.map((v) => String(v).trim()).filter(Boolean) };
+  } catch {
+    return { values: [], error: 'not valid JSON' };
+  }
+};
+
+const parseBooleanFromBody = (raw: unknown, defaultValue = false): boolean => {
+  if (raw === undefined || raw === null) return defaultValue;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return raw === 1;
+  const s = String(raw).trim().toLowerCase();
+  if (['true', '1', 'yes', 'y', 'on'].includes(s)) return true;
+  if (['false', '0', 'no', 'n', 'off'].includes(s)) return false;
+  return defaultValue;
+};
+
+const uniquePreserveOrder = (values: string[]): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const v of values) {
+    if (seen.has(v)) continue;
+    seen.add(v);
+    out.push(v);
+  }
+  return out;
+};
+
+/**
+ * POST|PATCH /admin/office-outside/:id/pi-upload
+ * Multipart same as quotations PI — persists on the OO record id (not a dealer quotation).
+ */
+export const uploadOfficeOutsidePi = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const row = await loadRecord(req.params.id);
+    if (!row) {
+      notFound(res);
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const replacePiUploads = parseBooleanFromBody(
+      body.replacePiUploads ?? body.replace_pi_uploads,
+      false
+    );
+
+    const { values: existingFromJson, error: jsonParseError } = parseJsonStringArray(
+      body.existingPiUploadUrlsJson ?? body.existing_pi_upload_urls_json
+    );
+    if (jsonParseError) {
+      fail(res, 400, 'VAL_002', 'existingPiUploadUrlsJson must be a JSON array of URL/keys');
+      return;
+    }
+    // PATCH remove-sync may send piUploadUrls directly.
+    const { values: existingFromArray } = parseJsonStringArray(
+      body.piUploadUrls ?? body.pi_upload_urls
+    );
+    const existingOne = String(body.existingPiUploadUrl ?? body.existing_pi_upload_url ?? '').trim();
+
+    const retainedRaw = existingFromJson.length
+      ? existingFromJson
+      : existingFromArray.length
+        ? existingFromArray
+        : existingOne
+          ? [existingOne]
+          : [];
+
+    const retainedKeys = uniquePreserveOrder(
+      retainedRaw
+        .filter((v) => !/^\s*(blob|data|file):/i.test(String(v)))
+        .map((v) => persistableMediaReference(v))
+        .filter((k): k is string => !!k)
+    );
+
+    const uploadedFiles = Array.isArray((req as any).files)
+      ? (((req as any).files as Express.Multer.File[]).filter((f) => !!f?.buffer && f.buffer.length > 0))
+      : [];
+
+    if (!replacePiUploads && uploadedFiles.length === 0 && retainedKeys.length === 0) {
+      fail(
+        res,
+        400,
+        'VAL_002',
+        'piUpload files are required (or send replacePiUploads=true with existingPiUploadUrlsJson)'
+      );
+      return;
+    }
+
+    const newUploadedKeys: string[] = [];
+    for (const file of uploadedFiles.slice(0, 20)) {
+      const key = buildOfficeOutsidePiS3Key(String(row.id), String(file.originalname || ''));
+      const storedKey = await uploadBufferToS3Key(file.buffer, key, String(file.originalname || ''));
+      newUploadedKeys.push(storedKey);
+    }
+
+    const prevKeys = parseOfficeOutsidePiKeys(row.get({ plain: true }) as any);
+    const nextKeys = replacePiUploads
+      ? uniquePreserveOrder([...retainedKeys, ...newUploadedKeys])
+      : uniquePreserveOrder([
+          ...(retainedKeys.length > 0 ? retainedKeys : prevKeys),
+          ...newUploadedKeys
+        ]);
+
+    const nextSet = new Set(nextKeys);
+    const keysToDelete = prevKeys.filter((k) => !nextSet.has(k));
+
+    await row.update({
+      piUploadUrls: nextKeys,
+      piUploadUrl: nextKeys[0] || null,
+      updatedBy: actorId(req)
+    } as any);
+
+    if (keysToDelete.length) {
+      await Promise.all(keysToDelete.map((k) => deleteFileFromS3IfExists(k).catch(() => undefined)));
+    }
+
+    const piUploadUrls = await resolveBrowsableMediaUrls(nextKeys);
+    const piUploadUrl = piUploadUrls[0] ?? null;
+    const record = await recordPayload(row);
+    const piFields = officeOutsidePiApiFields(piUploadUrls);
+    // Prefer freshly resolved URLs (recordPayload also resolves; keep response explicit).
+    const payload = {
+      ...piFields,
+      piUploadUrl,
+      pi_upload_url: piUploadUrl,
+      piUploadUrls,
+      pi_upload_urls: piUploadUrls
+    };
+
+    res.json({
+      success: true,
+      ...payload,
+      data: {
+        record: { ...record, ...payload },
+        item: { ...record, ...payload },
+        ...payload
+      }
+    });
+  } catch (error) {
+    logError('Office Outside PI upload error', error, { id: req.params.id });
     internalError(res);
   }
 };
