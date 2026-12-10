@@ -1,11 +1,14 @@
 import { z } from 'zod';
+import { dealerIdsFromBody } from '../utils/accessLists';
 
-export const uploadCallingLeadsSchema = z.object({
-  dealerIds: z.preprocess((value) => {
-    if (Array.isArray(value)) return value;
-    if (value === undefined || value === null || value === '') return [];
-    return [value];
-  }, z.array(z.string().min(1)).min(1, 'dealerIds[] cannot be empty')),
+const optionalDealerIds = z.preprocess((value) => {
+  if (value === undefined || value === null || value === '') return undefined;
+  return value;
+}, z.any().optional());
+
+export const uploadCallingLeadsSchema = z
+  .object({
+  dealerIds: optionalDealerIds,
   activeLimitPerDealer: z.preprocess((value) => {
     if (value !== undefined && value !== null && value !== '') return value;
     return undefined;
@@ -18,7 +21,21 @@ export const uploadCallingLeadsSchema = z.object({
   assignmentMode: z.string().max(64).optional(),
   assignment_mode: z.string().max(64).optional(),
   mode: z.string().max(64).optional()
-});
+  })
+  .passthrough()
+  .transform((body) => ({
+    ...body,
+    dealerIds: dealerIdsFromBody(body as Record<string, unknown>)
+  }))
+  .superRefine((body, ctx) => {
+    if (!body.dealerIds.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['dealerIds'],
+        message: 'dealerIds[] cannot be empty'
+      });
+    }
+  });
 
 export const assignUnassignedLeadsSchema = z
   .object({
@@ -43,38 +60,35 @@ export const assignUnassignedLeadsSchema = z
       if (['true', '1', 'yes'].includes(s)) return true;
       return undefined;
     }, z.boolean().optional()),
-    dealerIds: z.preprocess((value) => {
-      if (value === undefined || value === null || value === '') return undefined;
-      if (Array.isArray(value)) return value;
-      return [value];
-    }, z.array(z.string().min(1)).optional())
+    dealerIds: optionalDealerIds
   })
-  .passthrough();
+  .passthrough()
+  .transform((body) => {
+    const ids = dealerIdsFromBody(body as Record<string, unknown>);
+    return ids.length ? { ...body, dealerIds: ids } : body;
+  });
 
 /** §15-D / Manage dealers — replace or merge upload dealer pool */
 export const updateUploadDealerPoolSchema = z
   .object({
-    dealerIds: z.preprocess((value) => {
-      if (Array.isArray(value)) return value;
-      if (value === undefined || value === null || value === '') return [];
-      if (typeof value === 'string' && value.trim().startsWith('[')) {
-        try {
-          const parsed = JSON.parse(value);
-          if (Array.isArray(parsed)) return parsed;
-        } catch {
-          /* fall through */
-        }
-      }
-      return [value];
-    }, z.array(z.string().min(1)).min(1, 'Select at least one dealer')),
-    dealer_ids: z.preprocess((value) => {
-      if (value === undefined || value === null || value === '') return undefined;
-      if (Array.isArray(value)) return value;
-      return [value];
-    }, z.array(z.string().min(1)).optional()),
+    dealerIds: optionalDealerIds,
+    dealer_ids: optionalDealerIds,
     mode: z.enum(['replace', 'add']).optional()
   })
-  .passthrough();
+  .passthrough()
+  .transform((body) => ({
+    ...body,
+    dealerIds: dealerIdsFromBody(body as Record<string, unknown>)
+  }))
+  .superRefine((body, ctx) => {
+    if (!body.dealerIds.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['dealerIds'],
+        message: 'Select at least one dealer'
+      });
+    }
+  });
 
 /** Dealer walk-in / manual calling lead (HANDOFF §82 / REQUIRED §CJ). */
 export const createDealerCustomCallingLeadSchema = z

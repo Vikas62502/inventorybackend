@@ -149,6 +149,7 @@
 | 137 | High | Accounts Cost of site / Profit unlock OTP (`accounts_profit_unlock`, sentinel `ACCOUNTS-SITE-PROFIT`) | **Done** | §110 / REQUIRED §DC / FE §98 / `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts` |
 | 138 | High | Accounts PI Upload tab: list echoes + lean `pi-upload-queue` (sent-to-installer ∪ sent-to-outside) | **Done** | §111 / REQUIRED §DD / FE §99 / `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` |
 | 139 | High | Admin Completion details: openable rowDiagramImage + geotagImage (distinct from images[]) | **Done** | §112 / REQUIRED §DE / FE §100 / `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` |
+| 140 | High | HR Assign Leads CSV: parse dealerIds[], resolve dealer_/UUID/users.id/username, Contact No. aliases | **Done** | §113 / REQUIRED §DF / FE §101 / `BACKEND_HR_ASSIGN_LEADS_CSV.ts` |
 
 **Deploy before QA:**
 
@@ -4155,3 +4156,17 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **Upload / complete:** `POST /visits/:id/upload` field=`rowDiagramImage|geotagImage|meterImage|images` returns openable `{ url, visitId }`. Complete accepts `existingGeotagImage` / `existingRowDiagramImage` (+ snake_case aliases) and echoes openable URLs.
 - **Optional:** `GET /api/media/presign-url?url=` (+ `/api/files/presigned-url`) for private keys (not quotation-scoped). Quotation `documents/view-url` / `presign-url` remain.
 - **Schema:** ensure `visits.rowDiagramImage` / `meterImage` / `geotagImage` columns.
+
+---
+
+## 113. HR Assign Leads CSV upload + dealer pool resolve (**§DF**) — Dec 10 2026
+
+**Status: implemented** — REQUIRED **§DF** (FE notes **§101**) · `BACKEND_HR_ASSIGN_LEADS_CSV.ts` · `utils/accessLists.ts` · `utils/assignableQuotation.ts` · `validations/callingLeadValidations.ts` · `controllers/callingLeadController.ts` · `routes/hrLeadRoutes.ts`
+
+- **Parse:** `dealerIds[]`, repeated `dealerIds`, JSON string (including a JSON string already wrapped as one array item), comma lists, `dealer_ids`, `dealerId`. A JSON array string is ids, not one lookup token.
+- **Resolve:** `dealer_<uuid>`, bare UUID, `users.id` (map inventory user → quotation profile by username), and username (case-insensitive). Persist the stored assignment id used by the calling queue.
+- **Eligibility:** quotation-access dealers, visitors, and ops. `isActive` null/undefined counts as active; only explicit `false` is inactive.
+- **CSV:** multipart `file` or `csvFile`. UTF-8 BOM, comma or tab, quoted commas. Headers match Contact No. / Mobile / phone / contact aliases with punctuation-insensitive keys. 10-digit normalize. Zero valid mobiles → `400 LEAD_002`.
+- **Cap:** upload keeps `active_cap` (SPA sends `activeLimitPerDealer = 1`); remainder stay Unassigned.
+- **Pool:** `PATCH /hr/leads/uploads/:uploadId/dealers` (and aliases, including admin) uses the same resolve and stores canonical ids.
+- **Auth:** HR or admin (`requireAnyAccess(['hr', 'admin'])`).

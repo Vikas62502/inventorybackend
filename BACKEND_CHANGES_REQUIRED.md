@@ -3244,6 +3244,12 @@ Reuse QT/OO PI upload routes; list echoes flags + `piUploadUrls` + dealer/vendor
 
 Distinct openable https for `rowDiagramImage` / `geotagImage` / `meterImage` / `images[]` on visit GET; upload+complete keep returning them; optional `GET /media/presign-url`.
 
+## §DF — HR Assign Leads CSV upload + dealer pool resolve — Dec 10 2026
+
+**Status: implemented** — HANDOFF **§113** · `BACKEND_HR_ASSIGN_LEADS_CSV.ts`
+
+Parse `dealerIds[]` / repeated `dealerIds` / JSON string; resolve `dealer_<uuid>`, bare UUID, `users.id`, and username; accept quotation-access dealers, visitors, and ops; treat `isActive` null as active; parse Contact No. / Mobile aliases; read multipart `file` or `csvFile`; keep upload at 1 active lead per dealer; Manage dealers pool replace uses the same resolve.
+
 ---
 
 ## File index (May–June 2026 handoff)
@@ -3282,4 +3288,5 @@ Distinct openable https for `rowDiagramImage` / `geotagImage` / `meterImage` / `
 | `BACKEND_OFFICE_OUTSIDE.ts` | Office Outside OO-XXXXXXXX (§DA) + Accounts PI upload (§DB / FE §97) |
 | `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` | Accounts PI Upload tab lean queue (§DD / FE §99) |
 | `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` | Visit completion media openability (§DE / FE §100) |
+| `BACKEND_HR_ASSIGN_LEADS_CSV.ts` | HR Assign Leads CSV + dealer pool resolve (§DF / FE §101) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

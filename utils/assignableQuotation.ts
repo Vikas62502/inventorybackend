@@ -111,8 +111,18 @@ export const listQuotationAssignable = async (opts?: {
   accessKey?: AccessKey;
 }): Promise<QuotationAssignable[]> => {
   const accessKey: AccessKey = opts?.accessKey || 'quotation';
-  const activeWhere: Record<string, unknown> = {};
-  if (opts?.isActive !== undefined) activeWhere.isActive = opts.isActive;
+  const activeWhere: Record<string, unknown> | { [Op.or]: Array<Record<string, unknown>> } = {};
+  if (opts?.isActive === true) {
+    Object.assign(activeWhere, { [Op.or]: [{ isActive: true }, { isActive: null }] });
+  } else if (opts?.isActive === false) {
+    (activeWhere as Record<string, unknown>).isActive = false;
+  }
+
+  const includeByActiveFlag = (flag: unknown): boolean => {
+    if (opts?.isActive === true) return flag !== false && flag !== 0 && flag !== 'false';
+    if (opts?.isActive === false) return flag === false || flag === 0 || flag === 'false';
+    return true;
+  };
 
   const [dealers, visitors, ops] = await Promise.all([
     Dealer.findAll({
@@ -126,7 +136,7 @@ export const listQuotationAssignable = async (opts?: {
       order: [['firstName', 'ASC'], ['lastName', 'ASC']]
     }),
     AccountManager.findAll({
-      where: opts?.isActive !== undefined ? { isActive: opts.isActive } : {},
+      where: activeWhere,
       attributes: { exclude: ['password'] }
     })
   ]);
@@ -157,7 +167,7 @@ export const listQuotationAssignable = async (opts?: {
 
   for (const dealer of dealers) {
     const json = dealer.toJSON() as typeof dealer;
-    if (!json.isActive && opts?.isActive !== false) continue;
+    if (!includeByActiveFlag(json.isActive)) continue;
     const govId = String((json as any).governmentIdNumber || '');
     if (
       json.id === 'unassigned' ||
@@ -205,7 +215,7 @@ export const listQuotationAssignable = async (opts?: {
 
   for (const v of visitors) {
     const json = v.toJSON() as typeof v;
-    if (!json.isActive && opts?.isActive !== false) continue;
+    if (!includeByActiveFlag(json.isActive)) continue;
     const storedAccess = (json as any).access;
     const storedPermissions = (json as any).permissions;
     if (
@@ -223,7 +233,7 @@ export const listQuotationAssignable = async (opts?: {
 
   for (const am of ops) {
     const json = am.toJSON() as typeof am;
-    if (!json.isActive && opts?.isActive !== false) continue;
+    if (!includeByActiveFlag(json.isActive)) continue;
     const storedAccess = (json as any).access;
     const storedPermissions = (json as any).permissions;
     if (

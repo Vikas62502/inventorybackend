@@ -16,6 +16,7 @@ import { logError, logInfo } from '../utils/loggerHelper';
 import { listQuotationAssignable } from '../utils/assignableQuotation';
 import {
   hasListAccess,
+  dealerIdsFromBody,
   loadQuotationEligibleDealers,
   paginateRows,
   parseAccessQueryFromReq,
@@ -67,9 +68,31 @@ const scheduleSheetWriteBackForBatch = (batchId: string | null | undefined): voi
     .catch((error) => logError('scheduleSheetWriteBackForBatch import failed', error, { batchId: id }));
 };
 
-const MOBILE_KEYS = ['mobile', 'phone', 'contact', 'contact no', 'contact no.', 'contactnumber', 'phone_number', 'phone number', 'mobile number'];
-const NAME_KEYS = ['name', 'customername', 'customer name', 'full name'];
-const ALT_MOBILE_KEYS = ['altmobile', 'alternate mobile', 'alternate_mobile', 'secondary mobile'];
+const MOBILE_KEYS = [
+  'mobile',
+  'phone',
+  'contact',
+  'contact no',
+  'contact no.',
+  'contact number',
+  'contactno',
+  'contactnumber',
+  'phone_number',
+  'phone number',
+  'mobile number',
+  'mobile no',
+  'mobile no.'
+];
+const NAME_KEYS = ['name', 'customer', 'customername', 'customer name', 'full name'];
+const ALT_MOBILE_KEYS = [
+  'altmobile',
+  'alt mobile',
+  'alternate mobile',
+  'alternate_mobile',
+  'alternate phone',
+  'alt phone',
+  'secondary mobile'
+];
 const K_NUMBER_KEYS = ['k number', 'knumber', 'k_number', 'k no', 'kno'];
 const ADDRESS_KEYS = ['address'];
 const CITY_KEYS = ['city'];
@@ -659,33 +682,6 @@ const callingLeadMobileSearchSql = (leadAlias: string, needleParam: string) => `
   )
 `;
 
-
-const parseDealerIds = (dealerIds: unknown): string[] => {
-  if (Array.isArray(dealerIds)) {
-    return dealerIds.map((id) => String(id).trim()).filter(Boolean);
-  }
-  if (dealerIds === undefined || dealerIds === null) return [];
-  const raw = String(dealerIds).trim();
-  if (!raw) return [];
-  // SPA may send dealerIds as a JSON array string
-  if (raw.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed.map((id) => String(id).trim()).filter(Boolean);
-      }
-    } catch {
-      /* fall through */
-    }
-  }
-  if (raw.includes(',')) {
-    return raw
-      .split(',')
-      .map((id) => id.trim())
-      .filter(Boolean);
-  }
-  return [raw];
-};
 
 /** §15-C-2 — chunk size for large CSV insert/assign (avoids timeout → 500). */
 const UPLOAD_INSERT_CHUNK_SIZE = 500;
@@ -1370,13 +1366,128 @@ const adoptAndAssignDuplicateUploadLeadsForBatch = async ({
   return moved;
 };
 
+/** §DF — case-insensitive, punctuation-insensitive CSV header key. */
+const normalizeHeaderKey = (header: string): string =>
+  String(header || '')
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_./-]+/g, ' ')
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const headerMatchesAlias = (header: string, alias: string): boolean => {
+  const normalized = normalizeHeaderKey(header);
+  const want = normalizeHeaderKey(alias);
+  if (!normalized || !want) return false;
+  return normalized === want || normalized.replace(/\s+/g, '') === want.replace(/\s+/g, '');
+};
+
 const extractCell = (row: Record<string, unknown>, keyMatchList: string[]): unknown => {
-  const normalizedEntries = Object.entries(row).map(([key, value]) => [key.trim().toLowerCase(), value] as const);
+  const entries = Object.entries(row || {});
   for (const key of keyMatchList) {
-    const matched = normalizedEntries.find(([entryKey]) => entryKey === key);
+    const matched = entries.find(
+      ([entryKey, value]) => headerMatchesAlias(entryKey, key) && String(value ?? '').trim() !== ''
+    );
+    if (matched) return matched[1];
+  }
+  for (const key of keyMatchList) {
+    const matched = entries.find(([entryKey]) => headerMatchesAlias(entryKey, key));
     if (matched) return matched[1];
   }
   return undefined;
+};
+
+/** Prefer the first alias whose value normalizes to a 10-digit mobile. */
+const extractMobileCell = (row: Record<string, unknown>, keyMatchList: string[]): unknown => {
+  const entries = Object.entries(row || {});
+  for (const key of keyMatchList) {
+    for (const [entryKey, value] of entries) {
+      if (headerMatchesAlias(entryKey, key) && normalizeMobile(value)) return value;
+    }
+  }
+  return extractCell(row, keyMatchList);
+};
+
+const looksLikeSpreadsheet = (buffer: Buffer, originalname?: string): boolean => {
+  const name = String(originalname || '').toLowerCase();
+  if (name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.ods')) return true;
+  return buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+};
+
+/** §DF — UTF-8 BOM, comma or tab, quoted commas. */
+const parseDelimitedLeadRows = (buffer: Buffer): Record<string, unknown>[] => {
+  let src = buffer.toString('utf8').replace(/^\uFEFF/, '');
+  if (src.charCodeAt(0) === 0xfeff) src = src.slice(1);
+  const firstLine = src.split(/\r?\n/).find((line) => line.trim()) || '';
+  const tabs = (firstLine.match(/\t/g) || []).length;
+  const commas = (firstLine.match(/,/g) || []).length;
+  const delimiter = tabs > commas ? '\t' : ',';
+
+  const table: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && src[i + 1] === '\n') i += 1;
+      row.push(cell);
+      cell = '';
+      if (row.some((value) => String(value).trim() !== '')) table.push(row);
+      row = [];
+      continue;
+    }
+    cell += ch;
+  }
+  if (cell.length || row.length) {
+    row.push(cell);
+    if (row.some((value) => String(value).trim() !== '')) table.push(row);
+  }
+  if (table.length < 2) return [];
+  const headers = table[0].map((header) => String(header || '').replace(/^\uFEFF/, '').trim());
+  return table.slice(1).map((cols) => {
+    const obj: Record<string, unknown> = {};
+    headers.forEach((header, idx) => {
+      obj[header || `col${idx}`] = cols[idx] ?? '';
+    });
+    return obj;
+  });
+};
+
+const parseLeadUploadRows = (file: Express.Multer.File): Record<string, unknown>[] => {
+  if (!looksLikeSpreadsheet(file.buffer, file.originalname)) {
+    const parsed = parseDelimitedLeadRows(file.buffer);
+    if (parsed.length) return parsed;
+  }
+  const workbook = XLSX.read(file.buffer, { type: 'buffer', raw: false });
+  const firstSheetName = workbook.SheetNames[0];
+  const sheet = firstSheetName ? workbook.Sheets[firstSheetName] : undefined;
+  if (!sheet) return [];
+  return XLSX.utils.sheet_to_json(sheet, { defval: '' }) as Record<string, unknown>[];
 };
 
 const parseDateSafe = (value: string | undefined): Date | null => {
@@ -3159,9 +3270,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
       return;
     }
 
-    const dealerIds = parseDealerIds(req.body.dealerIds).length
-      ? parseDealerIds(req.body.dealerIds)
-      : parseDealerIds(req.body['dealerIds[]']);
+    const requestedDealerIds = dealerIdsFromBody(req.body as Record<string, unknown>);
     const assignmentModeRaw =
       req.body.assignmentMode ?? req.body.assignment_mode ?? req.body.mode ?? '';
     const roundRobinAll = isRoundRobinAllAssignmentMode(assignmentModeRaw);
@@ -3171,7 +3280,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
           req.body.activeLimitPerDealer ?? req.body.activeLeadsLimit ?? DEFAULT_ACTIVE_LIMIT_PER_DEALER
         );
 
-    if (dealerIds.length === 0) {
+    if (requestedDealerIds.length === 0) {
       res.status(400).json({
         success: false,
         error: {
@@ -3182,8 +3291,8 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
       return;
     }
 
-    // 1) Validate dealer ids exist and have Quotation access
-    const uploadDealerCheck = await loadQuotationEligibleDealers(dealerIds);
+    // 1) Resolve dealer_<uuid> / UUID / users.id / username and require Quotation access
+    const uploadDealerCheck = await loadQuotationEligibleDealers(requestedDealerIds);
     const uploadDealerError = quotationEligibilityHttpError(uploadDealerCheck);
     if (uploadDealerError) {
       res.status(uploadDealerError.status).json({
@@ -3196,20 +3305,20 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
       return;
     }
 
+    // Persist canonical assignment ids (dealers.id / materialized visitor|ops id).
+    const dealerIds = uploadDealerCheck.dealers.map((dealer) => String(dealer.id));
+    if (!dealerIds.length) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VAL_002', message: 'At least one dealerId required' }
+      });
+      return;
+    }
+
     // 2) Wrap CSV parse in try/catch → 400 VAL_001 on bad file
     let rows: Record<string, unknown>[] = [];
     try {
-    const workbook = XLSX.read(file.buffer, { type: 'buffer', raw: false });
-    const firstSheetName = workbook.SheetNames[0];
-    const sheet = workbook.Sheets[firstSheetName];
-    if (!sheet) {
-      res.status(400).json({
-        success: false,
-          error: { code: 'VAL_001', message: 'Invalid CSV format — no sheet found' }
-        });
-        return;
-      }
-      rows = XLSX.utils.sheet_to_json(sheet, { defval: '' }) as Record<string, unknown>[];
+      rows = parseLeadUploadRows(file);
     } catch (parseError) {
       logError('HR upload CSV parse failed', parseError, { userId: req.user?.id });
       res.status(400).json({
@@ -3225,7 +3334,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
     if (!rows.length) {
       res.status(400).json({
         success: false,
-        error: { code: 'VAL_001', message: 'No valid rows found in CSV' }
+        error: { code: 'LEAD_002', message: 'No valid rows found in CSV' }
       });
       return;
     }
@@ -3259,7 +3368,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
     for (let index = 0; index < rows.length; index += 1) {
       const row = rows[index];
       const rowIndex = index + 1;
-      const mobileRaw = extractCell(row, MOBILE_KEYS);
+      const mobileRaw = extractMobileCell(row, MOBILE_KEYS);
       const mobile = normalizeMobile(mobileRaw);
       const name = String(extractCell(row, NAME_KEYS) || '').trim() || 'Unknown';
       const altMobile = normalizeMobile(extractCell(row, ALT_MOBILE_KEYS));
@@ -3313,7 +3422,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
     if (!normalizedRows.length) {
       res.status(400).json({
         success: false,
-        error: { code: 'VAL_001', message: 'No valid rows found in CSV' }
+        error: { code: 'LEAD_002', message: 'No valid rows found in CSV' }
       });
       return;
     }
@@ -5678,15 +5787,9 @@ export const updateHrUploadDealerPool = async (req: Request, res: Response): Pro
       .toLowerCase();
     const mode = modeRaw === 'add' ? 'add' : 'replace';
 
-    const incoming = Array.from(
-      new Set([
-        ...parseDealerIds(req.body?.dealerIds),
-        ...parseDealerIds(req.body?.dealer_ids),
-        ...parseDealerIds(req.body?.['dealerIds[]'])
-      ])
-    );
+    const incomingTokens = dealerIdsFromBody(req.body as Record<string, unknown>);
 
-    if (incoming.length === 0) {
+    if (incomingTokens.length === 0) {
       res.status(400).json({
         success: false,
         error: { code: 'VAL_002', message: 'Select at least one dealer' }
@@ -5694,17 +5797,26 @@ export const updateHrUploadDealerPool = async (req: Request, res: Response): Pro
       return;
     }
 
-    const check = await loadQuotationEligibleDealers(incoming);
+    const check = await loadQuotationEligibleDealers(incomingTokens);
     const eligibilityError = quotationEligibilityHttpError(check);
     if (eligibilityError) {
       res.status(eligibilityError.status).json(eligibilityError.body);
       return;
     }
     const dealers = check.dealers;
+    const incoming = dealers.map((dealer) => String(dealer.id));
 
     const existing = extractDealerIdsFromBatchPool(batch.assignedDealers);
+    let existingCanonical = existing;
+    if (mode === 'add' && existing.length) {
+      const existingCheck = await loadQuotationEligibleDealers(existing);
+      const resolvedExisting = existingCheck.dealers.map((dealer) => String(dealer.id));
+      existingCanonical = resolvedExisting.length
+        ? Array.from(new Set([...resolvedExisting, ...existing.filter((id) => !resolvedExisting.includes(id))]))
+        : existing;
+    }
     const nextDealerIds =
-      mode === 'add' ? Array.from(new Set([...existing, ...incoming])) : incoming;
+      mode === 'add' ? Array.from(new Set([...existingCanonical, ...incoming])) : incoming;
 
     await batch.update({ assignedDealers: nextDealerIds });
 
@@ -5801,9 +5913,7 @@ export const assignHrUploadUnassigned = async (req: Request, res: Response): Pro
     }
 
     let dealerIds = extractDealerIdsFromBatchPool(batch.assignedDealers);
-    const bodyDealerIds = parseDealerIds(req.body?.dealerIds).length
-      ? parseDealerIds(req.body?.dealerIds)
-      : parseDealerIds(req.body?.['dealerIds[]']);
+    const bodyDealerIds = dealerIdsFromBody(req.body as Record<string, unknown>);
     if (bodyDealerIds.length) {
       dealerIds = bodyDealerIds;
     }
