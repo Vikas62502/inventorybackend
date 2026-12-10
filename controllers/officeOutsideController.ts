@@ -55,7 +55,7 @@ const actorId = (req: Request): string | null =>
   (req.dealer as any)?.id || (req.user as any)?.id || null;
 
 const recordInclude = [
-  { model: Subvendor, as: 'vendor', attributes: ['id', 'name', 'kind'], required: false }
+  { model: Subvendor, as: 'vendor', attributes: ['id', 'name', 'kind', 'mobile', 'contactName'], required: false }
 ];
 
 const findOfficeOutsideVendor = async (vendorId: string | null | undefined) => {

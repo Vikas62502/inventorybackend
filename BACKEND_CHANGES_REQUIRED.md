@@ -3226,6 +3226,24 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 
 `POST/PATCH /admin/office-outside/:id/pi-upload` persists PI under the OO record id; columns `pi_upload_urls` / `pi_upload_url`; S3 `office-outside-pi/{id}/…`; GET echoes `piUploadUrls`.
 
+## §DC — Accounts Cost of site / Profit unlock OTP — Dec 10 2026
+
+**Status: implemented** — HANDOFF **§110** · `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts`
+
+Purpose `accounts_profit_unlock` on `/approval-otp/send` + `/verify` with sentinel `quotationId` `ACCOUNTS-SITE-PROFIT`; SMS to Kamlesh/Sunil/HR; 4-digit / 30 min; auth Accounts/admin. **Unlock all** and **single unlock** share that same OTP — which rows clear after verify is frontend-only (no per-row OTP id, no lock route).
+
+## §DD — Accounts PI Upload tab (sent to installer / Outside only) — Dec 10 2026
+
+**Status: implemented** — HANDOFF **§111** · `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts`
+
+Reuse QT/OO PI upload routes; list echoes flags + `piUploadUrls` + dealer/vendor mobile; optional lean `GET /account-management/pi-upload-queue` (A∪B).
+
+## §DE — Admin Completion details: Row diagram + Visitor geotag openable — Dec 10 2026
+
+**Status: implemented** — HANDOFF **§112** · `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts`
+
+Distinct openable https for `rowDiagramImage` / `geotagImage` / `meterImage` / `images[]` on visit GET; upload+complete keep returning them; optional `GET /media/presign-url`.
+
 ---
 
 ## File index (May–June 2026 handoff)
@@ -3262,4 +3280,6 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 | `BACKEND_SITE_ADDITION_EXPENSES.ts` | Site-addition expenses, 5 stages + Accounts verify (§CY / FE §94) |
 | `BACKEND_SUBVENDOR_LEASER.ts` | Vendor leaser Debit/Credit entry_type (§CZ / FE §95) |
 | `BACKEND_OFFICE_OUTSIDE.ts` | Office Outside OO-XXXXXXXX (§DA) + Accounts PI upload (§DB / FE §97) |
+| `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` | Accounts PI Upload tab lean queue (§DD / FE §99) |
+| `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` | Visit completion media openability (§DE / FE §100) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

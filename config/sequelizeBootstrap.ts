@@ -909,7 +909,7 @@ const ensureLoanCashStatusColumns = async (): Promise<void> => {
   }
 };
 
-/** Visit Complete Visit media — meter + visitor geotag (distinct from site images). */
+/** Visit Complete Visit media — meter + visitor geotag + row diagram (distinct from site images). */
 const ensureVisitMeterGeotagColumns = async (): Promise<void> => {
   try {
     await sequelize.query(
@@ -918,9 +918,13 @@ const ensureVisitMeterGeotagColumns = async (): Promise<void> => {
     await sequelize.query(
       'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "geotagImage" VARCHAR(1000) NULL;'
     );
+    // §DE — Admin Completion details openability
+    await sequelize.query(
+      'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "rowDiagramImage" VARCHAR(1000) NULL;'
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    logger.warn('Could not ensure visits meterImage/geotagImage columns', { message });
+    logger.warn('Could not ensure visits meterImage/geotagImage/rowDiagramImage columns', { message });
   }
 };
 

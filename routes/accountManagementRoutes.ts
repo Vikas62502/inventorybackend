@@ -1,6 +1,7 @@
 import express, { Router, Request, Response, NextFunction } from 'express';
 import { authenticate } from '../middleware/authQuotation';
 import { downloadQuotationsExcel, getAccountManagementQuotations } from '../controllers/quotationController';
+import { getAccountsPiUploadQueue } from '../controllers/accountsPiUploadQueueController';
 import { canAccessSection, hasAdminPanelAccess } from '../utils/userAccess';
 
 const router: Router = express.Router();
@@ -36,5 +37,7 @@ router.use(authorizeAccountManagementPayments);
 
 router.get('/quotations', getAccountManagementQuotations);
 router.get('/payments/export', downloadQuotationsExcel);
+/** §DD — lean PI Upload tab queue (sent-to-installer ∪ sent-to-outside). */
+router.get('/pi-upload-queue', getAccountsPiUploadQueue);
 
 export default router;

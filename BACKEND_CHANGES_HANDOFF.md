@@ -146,6 +146,9 @@
 | 134 | High | Vendor leaser Debit/Credit (`entry_type`); leaser_paid = Debit − Credit | **Done** | §107 / REQUIRED §CZ / FE §95 / `BACKEND_SUBVENDOR_LEASER.ts` |
 | 135 | High | Office Outside unique Quotation ID `OO-XXXXXXXX` (STRING PK, create + backfill) | **Done** | §108 / REQUIRED §DA / FE §96 / `BACKEND_OFFICE_OUTSIDE.ts` |
 | 136 | High | Office Outside Accounts PI upload on OO id (`pi_upload_urls`, S3 `office-outside-pi/…`) | **Done** | §109 / REQUIRED §DB / FE §97 / `BACKEND_OFFICE_OUTSIDE.ts` |
+| 137 | High | Accounts Cost of site / Profit unlock OTP (`accounts_profit_unlock`, sentinel `ACCOUNTS-SITE-PROFIT`) | **Done** | §110 / REQUIRED §DC / FE §98 / `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts` |
+| 138 | High | Accounts PI Upload tab: list echoes + lean `pi-upload-queue` (sent-to-installer ∪ sent-to-outside) | **Done** | §111 / REQUIRED §DD / FE §99 / `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` |
+| 139 | High | Admin Completion details: openable rowDiagramImage + geotagImage (distinct from images[]) | **Done** | §112 / REQUIRED §DE / FE §100 / `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` |
 
 **Deploy before QA:**
 
@@ -4116,3 +4119,39 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **Route:** `POST|PATCH /admin/office-outside/:id/pi-upload` (+ `/pi-documents` alias), multipart repeatable `piUpload`, `existingPiUploadUrlsJson`, `replacePiUploads`. Auth: admin / Accounts (`authorizeAdminOrAccounts`). `:id` accepts OO-* and legacy UUID via `loadRecord`.
 - **Storage:** S3 keys under `office-outside-pi/{recordId}/…` (DB stores keys; reads re-presign). Removals with `replacePiUploads=true` delete orphaned S3 objects. Does **not** require a dealer `quotations` row.
 - **Echo:** `piUploadUrls` / `piUploadUrl` (+ snake_case) on GET list + by id (including `?status=sent`).
+
+---
+
+## 110. Accounts Cost of site / Profit unlock OTP (**§DC**) — Dec 10 2026
+
+**Status: implemented** — REQUIRED **§DC** (FE notes **§98**) · `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts` · `utils/otp/approvalOtp.ts` · `server.ts`
+
+- **Purpose:** `accounts_profit_unlock` (aliases: `accounts_site_profit_unlock`, `cost_of_site_unlock`, `profit_unlock`) on existing `POST /api/approval-otp/send` + `/verify`.
+- **Scope id:** `quotationId` must be sentinel `ACCOUNTS-SITE-PROFIT` (no QT / OO row). Wrong id → **400** `VAL_OTP_SCOPE`.
+- **OTP:** 4-digit, 30 min, replaces prior row for `(quotation_id, purpose)`, erased on verify. Recipients Kamlesh / Sunil / HR (same phones as approve). SMS context: `accounts cost of site unlock`. Never returns OTP digits in JSON.
+- **Auth:** account-management / Accounts access / admin (`authenticate` + `requireAnyAccess(['admin','accounts'])`). Approve OTP cannot verify this purpose (purpose must match).
+- **Unlock all vs single row:** **SPA only** after the same verify — no extra BE route, no per-row OTP id. FE always sends the sentinel for both toolbar Unlock all and row/Manage single unlock; which rows clear is frontend state.
+- **Idle / Lock profit:** SPA-only (1 min idle or manual lock) — **no** backend lock route.
+
+---
+
+## 111. Accounts PI Upload tab (**§DD**) — Dec 10 2026
+
+**Status: implemented** — REQUIRED **§DD** (FE notes **§99**) · `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` · `controllers/accountsPiUploadQueueController.ts`
+
+- **Uploads (reuse):** `POST /quotations/:id/pi-upload` (dealer QT) · `POST /admin/office-outside/:id/pi-upload` (§DB). No new upload route.
+- **List echoes:** Accounts quotation lists already return customer + dealer (name/mobile), `installationReadyForInstaller` / `sentToInstaller`, and `piUploadUrls`. OO list/by-id echo `customerName`/`customerMobile`, `sentToOutsideAt`, `piUploadUrls`, plus **vendor mobile** (`vendorMobile` / `outsideVendorMobile` / `dealerMobile` aliases).
+- **Lean queue (optional):** `GET /account-management/pi-upload-queue` and `GET /admin/pi-upload-queue` — A∪B only (`installationReadyForInstaller` / released ∪ `sentToOutsideAt` set). Query `search` (name/mobile/dealer/vendor). Shape: `{ id, source, customerName, customerMobile, dealerName, dealerMobile, sentToInstaller?, sentToOutside?, piUploadUrls, piUploadUrl }`.
+- **Auth:** account-management / Accounts access / admin.
+
+---
+
+## 112. Admin Completion details — Row diagram + Visitor geotag openable (**§DE**) — Dec 10 2026
+
+**Status: implemented** — REQUIRED **§DE** (FE notes **§100**) · `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` · `utils/visitApiFormat.ts` · `controllers/visitController.ts` · `controllers/mediaPresignController.ts`
+
+- **Echo:** Visit GET / list / complete / upload return distinct `images[]`, `rowDiagramImage`, `meterImage`, `geotagImage` (+ snake_case / visitorGeotag aliases) as **https** openable URLs. Never fall back geotag/row/meter ← `images[0]`.
+- **Presign TTL:** ≥ 1 hour (`VISIT_MEDIA_PRESIGN_TTL_SECONDS`, default 7d).
+- **Upload / complete:** `POST /visits/:id/upload` field=`rowDiagramImage|geotagImage|meterImage|images` returns openable `{ url, visitId }`. Complete accepts `existingGeotagImage` / `existingRowDiagramImage` (+ snake_case aliases) and echoes openable URLs.
+- **Optional:** `GET /api/media/presign-url?url=` (+ `/api/files/presigned-url`) for private keys (not quotation-scoped). Quotation `documents/view-url` / `presign-url` remain.
+- **Schema:** ensure `visits.rowDiagramImage` / `meterImage` / `geotagImage` columns.

@@ -4,7 +4,13 @@ import sequelize from '../config/database';
 export type ApprovalOtpRecipient = 'kamlesh' | 'sunil' | 'hr';
 /** `assignee` = metering_step OTP sent to a Metering-access user (see `recipientUserId`). */
 export type ApprovalOtpRecipientKey = ApprovalOtpRecipient | 'assignee' | 'visitor';
-export type ApprovalOtpPurpose = 'approve' | 'file_login_unlock' | 'metering_step' | 'installation_submit' | 'visit_action';
+export type ApprovalOtpPurpose =
+  | 'approve'
+  | 'file_login_unlock'
+  | 'metering_step'
+  | 'installation_submit'
+  | 'visit_action'
+  | 'accounts_profit_unlock';
 
 interface ApprovalOtpAttributes {
   id: number;

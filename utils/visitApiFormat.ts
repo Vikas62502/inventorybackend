@@ -1,6 +1,17 @@
 import type { Response } from 'express';
 import { resolveBrowsableMediaUrl, resolveBrowsableMediaUrls } from './s3Service';
 
+/** §DE — Admin Completion details: openable URLs with SigV4 TTL ≥ 1 hour. */
+export const VISIT_MEDIA_PRESIGN_TTL_SECONDS = Math.max(
+  3600,
+  Number(process.env.AWS_S3_SIGNED_URL_TTL_SECONDS || 604800) || 604800
+);
+
+const resolveVisitMediaUrl = (value: unknown) =>
+  resolveBrowsableMediaUrl(value, VISIT_MEDIA_PRESIGN_TTL_SECONDS);
+const resolveVisitMediaUrls = (values: unknown) =>
+  resolveBrowsableMediaUrls(values, VISIT_MEDIA_PRESIGN_TTL_SECONDS);
+
 export const toSafeVisitString = (value: unknown): string => {
   if (typeof value === 'string') return value;
   if (value === null || value === undefined) return '';
@@ -129,10 +140,10 @@ export const formatAdminVisitReportListRow = (visit: any): Record<string, unknow
 /** Full row with presigned media URLs (optional ?includeMedia=true on admin list). */
 export const formatAdminVisitReportRow = async (visit: any): Promise<Record<string, unknown>> => {
   const core = buildAdminVisitReportCore(visit);
-  const resolvedImages = await resolveBrowsableMediaUrls(visit.images);
-  const resolvedRowDiagramImage = await resolveBrowsableMediaUrl(visit.rowDiagramImage);
-  const resolvedMeterImage = await resolveBrowsableMediaUrl(visit.meterImage || null);
-  const resolvedGeotagImage = await resolveBrowsableMediaUrl(visit.geotagImage || null);
+  const resolvedImages = await resolveVisitMediaUrls(visit.images);
+  const resolvedRowDiagramImage = await resolveVisitMediaUrl(visit.rowDiagramImage);
+  const resolvedMeterImage = await resolveVisitMediaUrl(visit.meterImage || null);
+  const resolvedGeotagImage = await resolveVisitMediaUrl(visit.geotagImage || null);
 
   return {
     ...core,
@@ -143,7 +154,12 @@ export const formatAdminVisitReportRow = async (visit: any): Promise<Record<stri
     meterImage: resolvedMeterImage,
     meter_image: resolvedMeterImage,
     geotagImage: resolvedGeotagImage,
-    geotag_image: resolvedGeotagImage
+    geotag_image: resolvedGeotagImage,
+    // §DE — FE aliases; never images[0]
+    visitorGeotagImage: resolvedGeotagImage,
+    visitor_geotag_image: resolvedGeotagImage,
+    visitorPersonImage: resolvedGeotagImage,
+    visitor_person_image: resolvedGeotagImage
   };
 };
 
@@ -154,10 +170,10 @@ export const formatVisitCompletionPayload = async (visit: any): Promise<Record<s
   const dealer = quotation?.dealer ?? visit.dealer;
   const assignments = visit.assignments || [];
   const timeFields = parseVisitTimeFields(visit.visitTime);
-  const resolvedImages = await resolveBrowsableMediaUrls(visit.images);
-  const resolvedRowDiagramImage = await resolveBrowsableMediaUrl(visit.rowDiagramImage);
-  const resolvedMeterImage = await resolveBrowsableMediaUrl(visit.meterImage || null);
-  const resolvedGeotagImage = await resolveBrowsableMediaUrl(visit.geotagImage || null);
+  const resolvedImages = await resolveVisitMediaUrls(visit.images);
+  const resolvedRowDiagramImage = await resolveVisitMediaUrl(visit.rowDiagramImage);
+  const resolvedMeterImage = await resolveVisitMediaUrl(visit.meterImage || null);
+  const resolvedGeotagImage = await resolveVisitMediaUrl(visit.geotagImage || null);
 
   const backLegFeet = visit.backLegFeet != null ? Number(visit.backLegFeet) : null;
   const midLegFeet = visit.midLegFeet != null ? Number(visit.midLegFeet) : null;
@@ -232,6 +248,10 @@ export const formatVisitCompletionPayload = async (visit: any): Promise<Record<s
     meter_image: resolvedMeterImage,
     geotagImage: resolvedGeotagImage,
     geotag_image: resolvedGeotagImage,
+    visitorGeotagImage: resolvedGeotagImage,
+    visitor_geotag_image: resolvedGeotagImage,
+    visitorPersonImage: resolvedGeotagImage,
+    visitor_person_image: resolvedGeotagImage,
     feedback: visit.feedback ?? null,
     rejectionReason: visit.rejectionReason ?? null,
     visitors,

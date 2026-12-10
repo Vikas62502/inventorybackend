@@ -7,6 +7,7 @@ import {
   formatAdminVisitReportListRow,
   formatAdminVisitReportRow,
   formatVisitCompletionPayload,
+  VISIT_MEDIA_PRESIGN_TTL_SECONDS,
   getVisitStatusDbVariants,
   normalizeVisitStatusQuery,
   visitMatchesAdminSearch
@@ -87,8 +88,10 @@ const mediaRefFromUploadedFile = (file?: Express.Multer.File): string | null => 
   return persistableMediaReference((file as Express.Multer.File & { s3Location?: string }).s3Location);
 };
 
-const resolveMediaUrl = resolveBrowsableMediaUrl;
-const resolveMediaUrls = resolveBrowsableMediaUrls;
+const resolveMediaUrl = (value: unknown) =>
+  resolveBrowsableMediaUrl(value, VISIT_MEDIA_PRESIGN_TTL_SECONDS);
+const resolveMediaUrls = (values: unknown) =>
+  resolveBrowsableMediaUrls(values, VISIT_MEDIA_PRESIGN_TTL_SECONDS);
 
 const toOptionalFiniteNumber = (value: unknown): number | undefined => {
   if (value === undefined || value === null) return undefined;
@@ -192,6 +195,8 @@ const mapVisitDetailPayload = async (visit: Visit): Promise<Record<string, unkno
     meter_image: resolvedMeterImage,
     geotagImage: resolvedGeotagImage,
     geotag_image: resolvedGeotagImage,
+    visitorGeotagImage: resolvedGeotagImage,
+    visitor_geotag_image: resolvedGeotagImage,
     rejectionReason: visit.rejectionReason,
     visitors,
     otherVisitors: visitors,
@@ -299,6 +304,7 @@ export const uploadVisitMedia = async (req: Request, res: Response): Promise<voi
     res.status(200).json({
       success: true,
       data: {
+        visitId: visit.id,
         field: fieldName,
         url: usableUrl,
         fileUrl: usableUrl,
@@ -886,6 +892,8 @@ export const getAllVisits = async (req: Request, res: Response): Promise<void> =
         meter_image: resolvedMeterImage,
         geotagImage: resolvedGeotagImage,
         geotag_image: resolvedGeotagImage,
+        visitorGeotagImage: resolvedGeotagImage,
+        visitor_geotag_image: resolvedGeotagImage,
         rejectionReason: v.rejectionReason,
         visitors: visitors,
         createdAt: v.createdAt,
@@ -1227,24 +1235,42 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
     }
 
     const { visitId } = req.params;
-    const {
-      length,
-      width,
-      height,
-      unit,
-      backLegFeet,
-      midLegFeet,
-      frontLegFeet,
-      images,
-      rowDiagramImage,
-      meterImage,
-      geotagImage,
-      existingImages,
-      existingRowDiagramImage,
-      existingMeterImage,
-      existingGeotagImage,
-      notes
-    } = req.body;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const length = body.length;
+    const width = body.width;
+    const height = body.height;
+    const unit = body.unit;
+    const backLegFeet = body.backLegFeet ?? body.back_leg_feet;
+    const midLegFeet = body.midLegFeet ?? body.mid_leg_feet;
+    const frontLegFeet = body.frontLegFeet ?? body.front_leg_feet;
+    const images = body.images ?? body.siteImages ?? body.site_images;
+    const rowDiagramImage =
+      body.rowDiagramImage ?? body.row_diagram_image ?? body.rowDiagram ?? body.row_diagram;
+    const meterImage = body.meterImage ?? body.meter_image;
+    const geotagImage =
+      body.geotagImage ??
+      body.geotag_image ??
+      body.visitorGeotagImage ??
+      body.visitor_geotag_image ??
+      body.visitorPersonImage ??
+      body.visitor_person_image;
+    const existingImages =
+      body.existingImages ??
+      body.existing_images ??
+      body.existingImagesJson ??
+      body.existing_images_json;
+    const existingRowDiagramImage =
+      body.existingRowDiagramImage ??
+      body.existing_row_diagram_image ??
+      body.existingRowDiagram ??
+      body.existing_row_diagram;
+    const existingMeterImage = body.existingMeterImage ?? body.existing_meter_image;
+    const existingGeotagImage =
+      body.existingGeotagImage ??
+      body.existing_geotag_image ??
+      body.existingVisitorGeotagImage ??
+      body.existing_visitor_geotag_image;
+    const notes = body.notes;
 
     const visit = await getAssignedVisitForVisitor(visitId, req, res);
     if (!visit) return;
@@ -1383,6 +1409,8 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
           meter_image: responseMeterImage,
           geotagImage: responseGeotagImage,
           geotag_image: responseGeotagImage,
+          visitorGeotagImage: responseGeotagImage,
+          visitor_geotag_image: responseGeotagImage,
           notes: visit.notes || visit.feedback || null,
           feedback: visit.feedback || visit.notes || null,
           updatedAt: visit.updatedAt
@@ -1434,6 +1462,8 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
         meter_image: responseMeterImage,
         geotagImage: responseGeotagImage,
         geotag_image: responseGeotagImage,
+        visitorGeotagImage: responseGeotagImage,
+        visitor_geotag_image: responseGeotagImage,
         notes: visit.notes || visit.feedback || notes || null,
         feedback: visit.feedback || visit.notes || notes || null,
         updatedAt: visit.updatedAt

@@ -26,6 +26,14 @@ import {
 } from './sms';
 import { computeSystemKwFromProducts } from '../quotationSystemKw';
 
+/** §DC — Accounts Cost of site / Profit unlock (sentinel, not a dealer QT). */
+export const ACCOUNTS_PROFIT_UNLOCK_PURPOSE = 'accounts_profit_unlock' as const;
+export const ACCOUNTS_PROFIT_UNLOCK_SCOPE_ID = 'ACCOUNTS-SITE-PROFIT';
+
+export const isAccountsProfitUnlockScope = (quotationId: string, purpose: ApprovalOtpPurpose): boolean =>
+  purpose === ACCOUNTS_PROFIT_UNLOCK_PURPOSE &&
+  String(quotationId || '').trim().toUpperCase() === ACCOUNTS_PROFIT_UNLOCK_SCOPE_ID;
+
 export const APPROVAL_OTP_RECIPIENTS: Record<
   ApprovalOtpRecipient,
   { label: string; mobileNumber: string }
@@ -50,9 +58,10 @@ export class ApprovalOtpForbiddenError extends Error {}
 export class ApprovalOtpNotFoundError extends Error {}
 
 /**
- * approve | file_login_unlock | metering_step | installation_submit | visit_action (FE also sends otpPurpose alias).
+ * approve | file_login_unlock | metering_step | installation_submit | visit_action |
+ * accounts_profit_unlock (FE also sends otpPurpose alias).
  * Missing/empty → approve. Unknown → 400 (never default to approve: an approve OTP
- * must not be able to pass a metering step).
+ * must not be able to pass a metering step / profit unlock).
  */
 export const normalizePurpose = (raw: unknown): ApprovalOtpPurpose => {
   const p = String(raw ?? '')
@@ -76,6 +85,15 @@ export const normalizePurpose = (raw: unknown): ApprovalOtpPurpose => {
     p === 'file_login'
   ) {
     return 'file_login_unlock';
+  }
+  if (
+    p === 'accounts_profit_unlock' ||
+    p === 'accounts_site_profit_unlock' ||
+    p === 'cost_of_site_unlock' ||
+    p === 'profit_unlock' ||
+    p === 'accountsprofitunlock'
+  ) {
+    return 'accounts_profit_unlock';
   }
   throw new ApprovalOtpValidationError(`Unsupported OTP purpose: ${p}`);
 };
@@ -199,6 +217,7 @@ const smsMessageContext = (
   if (purpose === 'metering_step') return 'metering step';
   if (purpose === 'installation_submit') return 'installation submit';
   if (purpose === 'visit_action') return 'visit action';
+  if (purpose === 'accounts_profit_unlock') return 'accounts cost of site unlock';
   return approveContext || 'quotation approval';
 };
 
@@ -315,9 +334,19 @@ export const sendApprovalOtp = async (input: {
   if (!quotationId && purpose === 'visit_action') quotationId = visitIdInput;
   if (!quotationId) throw new Error('quotationId is required');
 
-  // visit_action does not need the quotation (FE may send the visit id when the visit has none).
+  // §DC — Accounts profit unlock uses sentinel ACCOUNTS-SITE-PROFIT (no quotations row).
+  if (purpose === 'accounts_profit_unlock') {
+    if (quotationId.toUpperCase() !== ACCOUNTS_PROFIT_UNLOCK_SCOPE_ID) {
+      throw new ApprovalOtpValidationError(
+        'accounts_profit_unlock requires quotationId ACCOUNTS-SITE-PROFIT'
+      );
+    }
+    quotationId = ACCOUNTS_PROFIT_UNLOCK_SCOPE_ID;
+  }
+
+  // visit_action / accounts_profit_unlock do not need a quotations row.
   const smsParts =
-    purpose === 'visit_action'
+    purpose === 'visit_action' || purpose === 'accounts_profit_unlock'
       ? { systemSize: '', amount: '', systemSet: '', phase: '' }
       : await resolveOtpSmsPartsFromQuotation(quotationId);
   let visitId: string | null = null;
@@ -435,6 +464,14 @@ export const verifyApprovalOtp = async (input: {
   if (!quotationId) throw new Error('quotationId is required');
   if (purpose === 'visit_action' && !visitIdInput) {
     throw new ApprovalOtpValidationError('visitId is required for visit_action');
+  }
+  if (purpose === 'accounts_profit_unlock') {
+    if (quotationId.toUpperCase() !== ACCOUNTS_PROFIT_UNLOCK_SCOPE_ID) {
+      throw new ApprovalOtpValidationError(
+        'accounts_profit_unlock requires quotationId ACCOUNTS-SITE-PROFIT'
+      );
+    }
+    quotationId = ACCOUNTS_PROFIT_UNLOCK_SCOPE_ID;
   }
   if (!/^\d{4}$/.test(otp)) throw new Error('OTP must be a 4-digit code');
 

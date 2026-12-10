@@ -28,7 +28,8 @@ import {
   authorizeMeteringOrAdmin
 } from './middleware/authQuotation';
 import { assignmentVisitorIdsForRequest } from './utils/assignableVisitors';
-import { hasAdminPanelAccess } from './utils/userAccess';
+import { hasAdminPanelAccess, requireAnyAccess } from './utils/userAccess';
+import { getMediaPresignUrl } from './controllers/mediaPresignController';
 import { sendQuotationApprovalEmail, warmApprovalMailer } from './utils/emails/approvalemail';
 import { warmProposalPdfBrowser } from './utils/emails/generateProposalPdf';
 import Quotation from './models/Quotation';
@@ -176,6 +177,11 @@ app.use('/api/visitors', visitorRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/admin/account-managers', accountManagerRoutes);
 app.use('/api/account-management', accountManagementRoutes);
+
+/** §DE — FE resolvePublicOpenMediaUrl fallback for private visit / media keys. */
+app.get('/api/media/presign-url', authenticateQuotation, getMediaPresignUrl);
+app.get('/api/files/presigned-url', authenticateQuotation, getMediaPresignUrl);
+
 app.use('/api/config', configRoutes);
 app.use('/api/dealer-requests', dealerRequestRoutes);
 app.use('/api/installer', installerRoutes);
@@ -475,13 +481,16 @@ const runMiddlewares = async (
 };
 
 /**
- * §CU / §CV / §CW — purposes that carry a person-specific recipient need a login:
- *   metering_step       → admin / Metering access
- *   installation_submit → admin / Installation access
- *   visit_action        → any authenticated user (caller must be the visit's visitor, or admin)
+ * §CU / §CV / §CW / §DC — purposes that need a login:
+ *   metering_step            → admin / Metering access
+ *   installation_submit      → admin / Installation access
+ *   visit_action             → any authenticated user (caller must be the visit's visitor, or admin)
+ *   accounts_profit_unlock   → admin / Accounts access (account-management)
  * approve / file_login_unlock stay open exactly as before.
  * Returns false (and has already responded) when auth fails.
  */
+const authorizeAccountsOrAdmin = requireAnyAccess(['admin', 'accounts']);
+
 const requireOtpPurposeAuth = (
   purpose: ReturnType<typeof normalizePurpose>,
   req: Request,
@@ -495,6 +504,9 @@ const requireOtpPurposeAuth = (
   }
   if (purpose === 'visit_action') {
     return runMiddlewares(req, res, [authenticateQuotation]);
+  }
+  if (purpose === 'accounts_profit_unlock') {
+    return runMiddlewares(req, res, [authenticateQuotation, authorizeAccountsOrAdmin]);
   }
   return Promise.resolve(true);
 };
@@ -510,6 +522,14 @@ const approvalOtpErrorStatus = (error: unknown, message: string): number => {
   if (error instanceof ApprovalOtpNotFoundError) return 404;
   return /not found/i.test(message) ? 404 : 400;
 };
+
+const approvalOtpErrorCode = (status: number, message: string): string => {
+  if (status === 404) return 'RES_001';
+  if (status === 403) return 'AUTH_004';
+  if (/ACCOUNTS-SITE-PROFIT/i.test(message)) return 'VAL_OTP_SCOPE';
+  return 'VAL_001';
+};
+
 
 const sendAssignees = async (access: unknown, req: Request, res: Response): Promise<void> => {
   try {
@@ -586,7 +606,7 @@ app.get('/api/approval-otp/metering-assignees', (req: Request, res: Response) =>
  *                 default: kamlesh
  *               purpose:
  *                 type: string
- *                 enum: [approve, file_login_unlock, metering_step, installation_submit, visit_action]
+ *                 enum: [approve, file_login_unlock, metering_step, installation_submit, visit_action, accounts_profit_unlock]
  *                 default: approve
  *                 description: Unknown purposes return 400 (never default to approve)
  *               otpPurpose:
@@ -662,11 +682,10 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to send approval OTP';
     const status = approvalOtpErrorStatus(error, message);
-    const notFound = status === 404;
     logger.error('Send approval OTP failed', { error: message });
     res.status(status).json({
       success: false,
-      error: { code: notFound ? 'RES_001' : 'VAL_001', message }
+      error: { code: approvalOtpErrorCode(status, message), message }
     });
   }
 });
@@ -695,7 +714,7 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
  *                 example: "4821"
  *               purpose:
  *                 type: string
- *                 enum: [approve, file_login_unlock, metering_step, installation_submit, visit_action]
+ *                 enum: [approve, file_login_unlock, metering_step, installation_submit, visit_action, accounts_profit_unlock]
  *                 default: approve
  *               otpPurpose:
  *                 type: string
@@ -749,11 +768,18 @@ app.post('/api/approval-otp/verify', async (req: Request, res: Response) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to verify OTP';
     logger.error('Verify approval OTP failed', { error: message });
-    const status =
-      error instanceof ApprovalOtpForbiddenError ? 403 : error instanceof ApprovalOtpNotFoundError ? 404 : 400;
+    const status = approvalOtpErrorStatus(error, message);
+    const code =
+      /ACCOUNTS-SITE-PROFIT/i.test(message)
+        ? 'VAL_OTP_SCOPE'
+        : status === 400
+          ? 'VAL_OTP'
+          : status === 403
+            ? 'AUTH_004'
+            : 'RES_001';
     res.status(status).json({
       success: false,
-      error: { code: status === 400 ? 'VAL_OTP' : status === 403 ? 'AUTH_004' : 'RES_001', message }
+      error: { code, message }
     });
   }
 });

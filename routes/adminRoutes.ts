@@ -49,6 +49,7 @@ import {
   updateOfficeOutsidePaymentDetails,
   uploadOfficeOutsidePi
 } from '../controllers/officeOutsideController';
+import { getAccountsPiUploadQueue } from '../controllers/accountsPiUploadQueueController';
 import {
   updateQuotationInstallationRelease,
   updateQuotationInstallationScheduledAt,
@@ -244,6 +245,8 @@ router.post(
 router.patch('/office-outside/:id/payment-details', authorizeAdminOrAccounts, updateOfficeOutsidePaymentDetails);
 router.patch('/office-outside/:id/slip', authorizeAdminOrAccounts, saveOfficeOutsideSlip);
 router.get('/office-outside', authorizeAdminOrAccounts, listOfficeOutside);
+/** §DD — lean PI Upload tab queue (alias of /account-management/pi-upload-queue). */
+router.get('/pi-upload-queue', authorizeAdminOrAccounts, getAccountsPiUploadQueue);
 router.post('/office-outside', authorizeAdminOrAccounts, createOfficeOutside);
 router.get('/office-outside/:id', authorizeAdminOrAccounts, getOfficeOutside);
 router.patch('/office-outside/:id', authorizeAdminOrAccounts, updateOfficeOutside);

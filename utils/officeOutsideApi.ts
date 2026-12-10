@@ -402,6 +402,14 @@ export const publicOfficeOutsideRecord = (row: RowLike) => {
     : officeOutsidePublicId(rawId) || rawId;
   const vendorId = row.vendorId || row.vendor_id || null;
   const vendorName = row.vendor?.name ?? row.vendorName ?? row.vendor_name ?? null;
+  const vendorMobile =
+    row.vendor?.mobile ?? row.vendorMobile ?? row.vendor_mobile ?? row.outsideVendorMobile ?? null;
+  const vendorContactName =
+    row.vendor?.contactName ??
+    row.vendor?.contact_name ??
+    row.vendorContactName ??
+    row.vendor_contact_name ??
+    null;
   const customerName = row.customerName || row.customer_name || '';
   const customerMobile = row.customerMobile || row.customer_mobile || '';
   const systemKw = Number(row.systemKw ?? row.system_kw ?? 0) || 0;
@@ -475,6 +483,18 @@ export const publicOfficeOutsideRecord = (row: RowLike) => {
     outside_vendor_id: vendorId,
     vendorName,
     vendor_name: vendorName,
+    outsideVendorName: vendorName,
+    outside_vendor_name: vendorName,
+    vendorMobile: vendorMobile ? String(vendorMobile) : null,
+    vendor_mobile: vendorMobile ? String(vendorMobile) : null,
+    outsideVendorMobile: vendorMobile ? String(vendorMobile) : null,
+    outside_vendor_mobile: vendorMobile ? String(vendorMobile) : null,
+    vendorContactName: vendorContactName ? String(vendorContactName) : null,
+    vendor_contact_name: vendorContactName ? String(vendorContactName) : null,
+    dealerName: vendorName,
+    dealer_name: vendorName,
+    dealerMobile: vendorMobile ? String(vendorMobile) : null,
+    dealer_mobile: vendorMobile ? String(vendorMobile) : null,
     customerName,
     customer_name: customerName,
     customerMobile,

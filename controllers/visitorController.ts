@@ -4,6 +4,7 @@ import { Visit, VisitAssignment, Quotation, Customer, Dealer, Visitor } from '..
 import { Op } from 'sequelize';
 import { logError } from '../utils/loggerHelper';
 import { resolveBrowsableMediaUrl, resolveBrowsableMediaUrls } from '../utils/s3Service';
+import { VISIT_MEDIA_PRESIGN_TTL_SECONDS } from '../utils/visitApiFormat';
 import { assignmentVisitorIdsForRequest } from '../utils/assignableVisitors';
 
 const toSafeString = (value: unknown): string => {
@@ -76,8 +77,10 @@ const applyNoCacheHeaders = (res: Response) => {
   res.set('Expires', '0');
 };
 
-const resolveMediaUrl = resolveBrowsableMediaUrl;
-const resolveMediaUrls = resolveBrowsableMediaUrls;
+const resolveMediaUrl = (value: unknown) =>
+  resolveBrowsableMediaUrl(value, VISIT_MEDIA_PRESIGN_TTL_SECONDS);
+const resolveMediaUrls = (values: unknown) =>
+  resolveBrowsableMediaUrls(values, VISIT_MEDIA_PRESIGN_TTL_SECONDS);
 
 const mapAssignmentSummary = (assignments: any[]) =>
   (assignments || []).map((a: any) => {
@@ -306,6 +309,8 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
         meter_image: resolvedMeterImage,
         geotagImage: resolvedGeotagImage,
         geotag_image: resolvedGeotagImage,
+        visitorGeotagImage: resolvedGeotagImage,
+        visitor_geotag_image: resolvedGeotagImage,
         otherVisitors: mapAssignmentDetails(assignments.filter((a: any) => !actorIds.includes(a.visitorId))),
         assignedVisitors: mapAssignmentDetails(assignments),
         visitors: mapAssignmentSummary(assignments)
