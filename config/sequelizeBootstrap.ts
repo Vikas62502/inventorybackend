@@ -103,6 +103,96 @@ const ensurePaymentPhaseCollectDestinationColumn = async (): Promise<void> => {
   }
 };
 
+/** Durable inbox for Meta Lead Ads webhook notifications. */
+const ensureMetaWebhookEventsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS meta_webhook_events (
+        id UUID PRIMARY KEY,
+        page_id VARCHAR(128) NULL,
+        field VARCHAR(64) NOT NULL,
+        leadgen_id VARCHAR(128) NULL,
+        form_id VARCHAR(128) NULL,
+        ad_id VARCHAR(128) NULL,
+        payload JSONB NOT NULL,
+        payload_hash VARCHAR(64) NOT NULL,
+        processing_status VARCHAR(32) NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NULL,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        processed_at TIMESTAMPTZ NULL
+      );
+    `);
+    await sequelize.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_webhook_leadgen_id
+        ON meta_webhook_events (leadgen_id)
+        WHERE leadgen_id IS NOT NULL;
+    `);
+    await sequelize.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_webhook_payload_hash
+        ON meta_webhook_events (payload_hash);
+    `);
+    await sequelize.query(`
+      CREATE INDEX IF NOT EXISTS idx_meta_webhook_events_status
+        ON meta_webhook_events (processing_status);
+    `);
+    await sequelize.query(`
+      CREATE INDEX IF NOT EXISTS idx_meta_webhook_events_received_at
+        ON meta_webhook_events (received_at);
+    `);
+    await sequelize.query(`
+      CREATE INDEX IF NOT EXISTS idx_meta_webhook_events_page_id
+        ON meta_webhook_events (page_id);
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure meta_webhook_events table', { message });
+  }
+};
+
+/** Graph API Lead Ads snapshot table, unique on Meta lead id. */
+const ensureMetaLeadAdsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS meta_lead_ads (
+        id UUID PRIMARY KEY,
+        meta_lead_id VARCHAR(128) NOT NULL,
+        page_id VARCHAR(128) NULL,
+        form_id VARCHAR(128) NULL,
+        form_name VARCHAR(255) NULL,
+        full_name VARCHAR(255) NULL,
+        phone_number VARCHAR(64) NULL,
+        email VARCHAR(255) NULL,
+        field_data JSONB NULL,
+        created_time TIMESTAMPTZ NULL,
+        ad_id VARCHAR(128) NULL,
+        ad_name VARCHAR(255) NULL,
+        campaign_id VARCHAR(128) NULL,
+        campaign_name VARCHAR(255) NULL,
+        adset_id VARCHAR(128) NULL,
+        raw_response JSONB NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_lead_ads_meta_lead_id
+        ON meta_lead_ads (meta_lead_id);
+    `);
+    await sequelize.query(`
+      CREATE INDEX IF NOT EXISTS idx_meta_lead_ads_form_id
+        ON meta_lead_ads (form_id);
+    `);
+    await sequelize.query(`
+      CREATE INDEX IF NOT EXISTS idx_meta_lead_ads_page_id
+        ON meta_lead_ads (page_id);
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure meta_lead_ads table', { message });
+  }
+};
+
 /** Meta form email + Q&A on calling_leads (§BW). rawPayload already exists on most DBs. */
 const ensureCallingLeadFormColumns = async (): Promise<void> => {
   try {
@@ -950,6 +1040,8 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensurePaymentPhaseCollectDestinationColumn();
     await ensureCallingActionSourceColumns();
     await ensureCallingLeadFormColumns();
+    await ensureMetaWebhookEventsTable();
+    await ensureMetaLeadAdsTable();
     await ensureCreatedCallingAssignmentRemap();
     await ensureOldSheetSourcesDisabled();
     await ensureApprovalOtpsTable();

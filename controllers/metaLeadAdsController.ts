@@ -1,0 +1,308 @@
+import { Request, Response } from 'express';
+import { getMetaLeadAdsConfig } from '../config/metaLeadAds';
+import MetaLeadAd from '../models/MetaLeadAd';
+import { logError, logInfo, logWarn } from '../utils/loggerHelper';
+import {
+  getLeadForms,
+  getPageIdentity,
+  MetaGraphApiError,
+  type MetaLeadForm
+} from '../utils/metaLeadAds/graphClient';
+import {
+  MetaLeadSyncBusyError,
+  syncMetaLeadAds,
+  withMetaLeadSyncLock,
+  type MetaLeadSyncResult
+} from '../utils/metaLeadAds/syncLeads';
+import {
+  parseMetaLeadFormId,
+  parseMetaLeadPagination
+} from '../validations/metaLeadAdsValidations';
+
+export type StoredMetaLeadRow = {
+  id: string;
+  metaLeadId: string;
+  pageId: string | null;
+  formId: string | null;
+  formName: string | null;
+  fullName: string | null;
+  phoneNumber: string | null;
+  email: string | null;
+  fieldData: object | null;
+  createdTime: Date | null;
+  adId: string | null;
+  adName: string | null;
+  campaignId: string | null;
+  campaignName: string | null;
+  adsetId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type MetaLeadAdsControllerDeps = {
+  listForms?: () => Promise<MetaLeadForm[]>;
+  listStoredLeads?: (
+    formId: string,
+    page: number,
+    limit: number
+  ) => Promise<{ rows: StoredMetaLeadRow[]; count: number }>;
+  syncLeads?: () => Promise<MetaLeadSyncResult>;
+  getPageIdentity?: () => Promise<{ id: string; name?: string | null }>;
+};
+
+const sendError = (
+  res: Response,
+  status: number,
+  code: string,
+  message: string
+): void => {
+  res.status(status).json({
+    success: false,
+    error: { code, message }
+  });
+};
+
+const mapUpstreamError = (
+  error: unknown
+): { status: number; code: string; message: string } => {
+  if (error instanceof MetaGraphApiError) {
+    if (error.kind === 'not_configured') {
+      return { status: 503, code: 'CFG_001', message: 'Meta Lead Ads is not configured' };
+    }
+    if (error.kind === 'expired_token') {
+      return { status: 502, code: 'META_002', message: 'Meta page authentication failed' };
+    }
+    if (error.kind === 'permission') {
+      return { status: 502, code: 'META_003', message: 'Meta Lead Ads permission denied' };
+    }
+    if (error.kind === 'rate_limit') {
+      return { status: 429, code: 'META_004', message: 'Meta Lead Ads rate limit reached' };
+    }
+    return { status: 502, code: 'META_001', message: 'Meta Lead Ads request failed' };
+  }
+  return { status: 500, code: 'SYS_001', message: 'Internal server error' };
+};
+
+const publicForm = (form: MetaLeadForm) => ({
+  id: form.id,
+  name: form.name ?? null,
+  status: form.status ?? null
+});
+
+const publicStoredLead = (row: StoredMetaLeadRow) => ({
+  id: row.id,
+  metaLeadId: row.metaLeadId,
+  pageId: row.pageId,
+  formId: row.formId,
+  formName: row.formName,
+  fullName: row.fullName,
+  phoneNumber: row.phoneNumber,
+  email: row.email,
+  fieldData: row.fieldData,
+  createdTime: row.createdTime,
+  adId: row.adId,
+  adName: row.adName,
+  campaignId: row.campaignId,
+  campaignName: row.campaignName,
+  adsetId: row.adsetId,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt
+});
+
+const defaultListStoredLeads = async (
+  formId: string,
+  page: number,
+  limit: number
+): Promise<{ rows: StoredMetaLeadRow[]; count: number }> => {
+  const { rows, count } = await MetaLeadAd.findAndCountAll({
+    where: { formId },
+    order: [
+      ['createdTime', 'DESC'],
+      ['createdAt', 'DESC']
+    ],
+    offset: (page - 1) * limit,
+    limit
+  });
+  return {
+    count,
+    rows: rows.map((row) => ({
+      id: row.id,
+      metaLeadId: row.metaLeadId,
+      pageId: row.pageId,
+      formId: row.formId,
+      formName: row.formName,
+      fullName: row.fullName,
+      phoneNumber: row.phoneNumber,
+      email: row.email,
+      fieldData: row.fieldData,
+      createdTime: row.createdTime,
+      adId: row.adId,
+      adName: row.adName,
+      campaignId: row.campaignId,
+      campaignName: row.campaignName,
+      adsetId: row.adsetId,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt
+    }))
+  };
+};
+
+export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}) => {
+  const listForms = deps.listForms || (() => getLeadForms());
+  const listStoredLeads = deps.listStoredLeads || defaultListStoredLeads;
+  const syncLeads = deps.syncLeads || (() => withMetaLeadSyncLock(() => syncMetaLeadAds()));
+  const readPageIdentity = deps.getPageIdentity || (() => getPageIdentity());
+  let syncInFlight = false;
+
+  const listLeadForms = async (_req: Request, res: Response): Promise<void> => {
+    try {
+      const forms = await listForms();
+      const data = forms.map(publicForm);
+      logInfo('Meta lead forms listed', { formCount: data.length });
+      res.status(200).json({
+        success: true,
+        data: { forms: data }
+      });
+    } catch (error) {
+      const mapped = mapUpstreamError(error);
+      logWarn('Meta lead forms listing failed', {
+        kind: error instanceof MetaGraphApiError ? error.kind : 'unexpected',
+        status: mapped.status
+      });
+      sendError(res, mapped.status, mapped.code, mapped.message);
+    }
+  };
+
+  const listFormLeads = async (req: Request, res: Response): Promise<void> => {
+    const formId = parseMetaLeadFormId(req.params.formId);
+    if (!formId) {
+      sendError(res, 400, 'VAL_001', 'formId is invalid');
+      return;
+    }
+
+    const pagination = parseMetaLeadPagination(req.query);
+    if ('error' in pagination) {
+      sendError(res, 400, 'VAL_001', pagination.error);
+      return;
+    }
+
+    try {
+      const { rows, count } = await listStoredLeads(formId, pagination.page, pagination.limit);
+      logInfo('Meta stored leads listed', {
+        formId,
+        page: pagination.page,
+        limit: pagination.limit,
+        total: count
+      });
+      res.status(200).json({
+        success: true,
+        data: {
+          formId,
+          leads: rows.map(publicStoredLead),
+          pagination: {
+            page: pagination.page,
+            limit: pagination.limit,
+            total: count,
+            totalPages: count === 0 ? 0 : Math.ceil(count / pagination.limit)
+          }
+        }
+      });
+    } catch {
+      logError('Meta stored leads listing failed', new Error('stored_leads_failed'), { formId });
+      sendError(res, 500, 'SYS_001', 'Internal server error');
+    }
+  };
+
+  const syncMetaLeads = async (_req: Request, res: Response): Promise<void> => {
+    if (syncInFlight) {
+      sendError(res, 409, 'META_005', 'Meta lead synchronization is already running');
+      return;
+    }
+
+    syncInFlight = true;
+    try {
+      const result = await syncLeads();
+      logInfo('Meta lead synchronization finished', {
+        fetched: result.fetched,
+        inserted: result.inserted,
+        updated: result.updated,
+        failed: result.failed
+      });
+      res.status(200).json({
+        success: true,
+        data: {
+          fetched: result.fetched,
+          inserted: result.inserted,
+          updated: result.updated,
+          failed: result.failed
+        }
+      });
+    } catch (error) {
+      if (error instanceof MetaLeadSyncBusyError) {
+        sendError(res, 409, 'META_005', 'Meta lead synchronization is already running');
+        return;
+      }
+      const mapped = mapUpstreamError(error);
+      logWarn('Meta lead synchronization failed', {
+        kind: error instanceof MetaGraphApiError ? error.kind : 'unexpected',
+        status: mapped.status
+      });
+      sendError(res, mapped.status, mapped.code, mapped.message);
+    } finally {
+      syncInFlight = false;
+    }
+  };
+
+  const pageAuth = async (_req: Request, res: Response): Promise<void> => {
+    const config = getMetaLeadAdsConfig();
+    if (!config.configured) {
+      res.status(200).json({
+        success: true,
+        data: {
+          configured: false,
+          authenticated: false,
+          pageId: config.pageId,
+          pageName: null,
+          reason: 'not_configured'
+        }
+      });
+      return;
+    }
+
+    try {
+      const identity = await readPageIdentity();
+      res.status(200).json({
+        success: true,
+        data: {
+          configured: true,
+          authenticated: true,
+          pageId: identity.id || config.pageId,
+          pageName: identity.name ?? null,
+          reason: null
+        }
+      });
+    } catch (error) {
+      const reason = error instanceof MetaGraphApiError ? error.kind : 'unavailable';
+      logWarn('Meta page authentication check failed', { reason });
+      res.status(200).json({
+        success: true,
+        data: {
+          configured: true,
+          authenticated: false,
+          pageId: config.pageId,
+          pageName: null,
+          reason
+        }
+      });
+    }
+  };
+
+  return {
+    listLeadForms,
+    listFormLeads,
+    syncMetaLeads,
+    pageAuth
+  };
+};
+
+export const metaLeadAdsController = createMetaLeadAdsController();
