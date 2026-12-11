@@ -80,6 +80,12 @@ jobs:
             chmod 700 "$DEPLOY_PATH/secrets"
             cd "$DEPLOY_PATH"
 
+            PRESERVED_ENV=$(mktemp)
+            chmod 600 "$PRESERVED_ENV"
+            if [ -f .env ]; then
+              grep -E '^(META_CAPI_[A-Z0-9_]+=|META_WEBHOOK_VERIFY_TOKEN=|META_APP_SECRET=)' .env > "$PRESERVED_ENV" || true
+            fi
+
             cat > .env << EOF
             # Database Configuration
             DB_HOST=${{ secrets.DB_HOST }}
@@ -131,8 +137,14 @@ jobs:
             META_GRAPH_API_VERSION=${{ secrets.META_GRAPH_API_VERSION || 'v27.0' }}
             META_PAGE_ID=${{ secrets.META_PAGE_ID || '' }}
             META_PAGE_ACCESS_TOKEN=${{ secrets.META_PAGE_ACCESS_TOKEN || '' }}
+            META_SYSTEM_USER_ACCESS_TOKEN=${{ secrets.META_SYSTEM_USER_ACCESS_TOKEN || '' }}
             META_LEAD_ADS_TIMEOUT_MS=${{ secrets.META_LEAD_ADS_TIMEOUT_MS || '15000' }}
             EOF
+            if [ -s "$PRESERVED_ENV" ]; then
+              printf '\n' >> .env
+              cat "$PRESERVED_ENV" >> .env
+            fi
+            rm -f "$PRESERVED_ENV"
             chmod 600 .env
 
             echo "📥 Pulling $IMAGE_NAME (waiting for CI image push if needed)..."
@@ -150,8 +162,12 @@ jobs:
               exit 1
             fi
 
-            sudo docker stop "$CONTAINER_NAME" || true
-            sudo docker rm "$CONTAINER_NAME" || true
+            for key in META_PAGE_ID META_SYSTEM_USER_ACCESS_TOKEN; do
+              if ! grep -q "^${key}=.\+" .env; then
+                echo "$key is empty. Refusing to replace the running container."
+                exit 1
+              fi
+            done
 
             KEY_FILE="$DEPLOY_PATH/secrets/google-sheets-service-account.json"
             if [ ! -s "$KEY_FILE" ]; then
@@ -160,23 +176,52 @@ jobs:
             fi
             chmod 600 "$KEY_FILE" || true
 
-            sudo docker run -d \
+            echo "Running database migrations before the new container receives traffic"
+            sudo docker rm -f "${CONTAINER_NAME}-migrate" >/dev/null 2>&1 || true
+            sudo docker run --rm \
+              --name "${CONTAINER_NAME}-migrate" \
+              --env-file "$DEPLOY_PATH/.env" \
+              "$IMAGE_NAME" \
+              npm run migrate
+
+            if sudo docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+              sudo docker stop "$CONTAINER_NAME"
+              sudo docker rm -f "${CONTAINER_NAME}-previous" >/dev/null 2>&1 || true
+              sudo docker rename "$CONTAINER_NAME" "${CONTAINER_NAME}-previous"
+            fi
+
+            restore_previous() {
+              sudo docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+              if sudo docker inspect "${CONTAINER_NAME}-previous" >/dev/null 2>&1; then
+                sudo docker rename "${CONTAINER_NAME}-previous" "$CONTAINER_NAME"
+                sudo docker start "$CONTAINER_NAME"
+                echo "Restored the previous container"
+              else
+                echo "No previous container is available to restore"
+              fi
+            }
+
+            if ! sudo docker run -d \
               --name "$CONTAINER_NAME" \
               --restart unless-stopped \
               -p 3050:3000 \
               -e PORT=3000 \
               --env-file "$DEPLOY_PATH/.env" \
               -v "$KEY_FILE:/app/secrets/google-sheets-service-account.json:ro" \
-              "$IMAGE_NAME"
-
-            sleep 5
-            if ! sudo docker ps | grep -q "$CONTAINER_NAME"; then
-              echo "Container failed to start"
-              sudo docker logs "$CONTAINER_NAME" || true
+              "$IMAGE_NAME"; then
+              echo "New container failed to start"
+              restore_previous
               exit 1
             fi
 
-            sudo docker exec "$CONTAINER_NAME" npm run migrate || echo "Migrations failed (non-critical)"
+            sleep 5
+            if ! sudo docker ps --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; then
+              echo "Container exited before it could receive traffic"
+              sudo docker logs --tail 50 "$CONTAINER_NAME" || true
+              restore_previous
+              exit 1
+            fi
+
             sudo docker image prune -f || true
 
       - name: Health check
@@ -197,6 +242,17 @@ jobs:
           echo "Health check failed after $max_attempts attempts"
           exit 1
 
+      - name: Remove previous container
+        if: success()
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.PROD_HOST }}
+          username: ${{ secrets.PROD_USER }}
+          key: ${{ secrets.PROD_SSH_KEY }}
+          port: ${{ secrets.PROD_PORT || 22 }}
+          script: |
+            sudo docker rm -f cbpl-solar-inventory-backend-prod-previous >/dev/null 2>&1 || true
+
       - name: Rollback on failure
         if: failure()
         uses: appleboy/ssh-action@v1.0.0
@@ -206,8 +262,19 @@ jobs:
           key: ${{ secrets.PROD_SSH_KEY }}
           port: ${{ secrets.PROD_PORT || 22 }}
           script: |
-            cd ${{ secrets.PROD_DEPLOY_PATH || '/opt/chairbord-api' }}
-            sudo docker start cbpl-solar-inventory-backend-prod || true
+            set -e
+            CONTAINER_NAME="cbpl-solar-inventory-backend-prod"
+            if sudo docker inspect "${CONTAINER_NAME}-previous" >/dev/null 2>&1; then
+              sudo docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+              sudo docker rename "${CONTAINER_NAME}-previous" "$CONTAINER_NAME"
+              sudo docker start "$CONTAINER_NAME"
+              echo "Restored the previous production container"
+            elif sudo docker ps --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; then
+              echo "The running container was not replaced"
+            else
+              echo "No previous container is available to restore"
+              exit 1
+            fi
 
       - name: Notify deployment
         if: always()

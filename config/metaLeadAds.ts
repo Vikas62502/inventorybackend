@@ -1,6 +1,6 @@
 /**
  * Meta Lead Ads Graph API configuration.
- * Page access token stays server-side — never log or return it.
+ * Page and system user access tokens stay server-side — never log or return them.
  * Separate from Conversions API (`META_CAPI_*`) and webhook secrets.
  */
 
@@ -15,9 +15,14 @@ const trimOrNull = (value: unknown): string | null => {
   return s ? s : null;
 };
 
+export type MetaLeadAdsTokenSource = 'system_user' | 'page';
+
 export type MetaLeadAdsConfig = {
   pageId: string | null;
   pageAccessToken: string | null;
+  /** When set, the Page token is resolved from GET /me/accounts and takes precedence. */
+  systemUserAccessToken?: string | null;
+  tokenSource?: MetaLeadAdsTokenSource | null;
   apiVersion: string;
   timeoutMs: number;
   configured: boolean;
@@ -26,6 +31,12 @@ export type MetaLeadAdsConfig = {
 export const getMetaLeadAdsConfig = (): MetaLeadAdsConfig => {
   const pageId = trimOrNull(process.env.META_PAGE_ID);
   const pageAccessToken = trimOrNull(process.env.META_PAGE_ACCESS_TOKEN);
+  const systemUserAccessToken = trimOrNull(process.env.META_SYSTEM_USER_ACCESS_TOKEN);
+  const tokenSource: MetaLeadAdsTokenSource | null = systemUserAccessToken
+    ? 'system_user'
+    : pageAccessToken
+      ? 'page'
+      : null;
   const apiVersion =
     trimOrNull(process.env.META_API_VERSION) ||
     trimOrNull(process.env.META_GRAPH_API_VERSION) ||
@@ -37,9 +48,11 @@ export const getMetaLeadAdsConfig = (): MetaLeadAdsConfig => {
   return {
     pageId,
     pageAccessToken,
+    systemUserAccessToken,
+    tokenSource,
     apiVersion,
     timeoutMs,
-    configured: Boolean(pageId && pageAccessToken)
+    configured: Boolean(pageId && tokenSource)
   };
 };
 

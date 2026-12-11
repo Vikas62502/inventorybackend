@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { after, describe, it } from 'node:test';
 import sequelize from '../../config/database';
 import MetaLeadAd from '../../models/MetaLeadAd';
+import { prepareTestDatabase } from '../../tests/testDatabase';
 import { mapMetaLead } from './mapLead';
 import { sequelizeMetaLeadAdStore } from './syncLeads';
 
@@ -19,33 +20,7 @@ describe('Meta Lead Ads database upsert', () => {
   });
 
   it('inserts a lead and updates the same metaLeadId without creating a duplicate', async () => {
-    await sequelize.authenticate();
-    await sequelize.query(`
-      CREATE TABLE IF NOT EXISTS meta_lead_ads (
-        id UUID PRIMARY KEY,
-        meta_lead_id VARCHAR(128) NOT NULL,
-        page_id VARCHAR(128) NULL,
-        form_id VARCHAR(128) NULL,
-        form_name VARCHAR(255) NULL,
-        full_name VARCHAR(255) NULL,
-        phone_number VARCHAR(64) NULL,
-        email VARCHAR(255) NULL,
-        field_data JSONB NULL,
-        created_time TIMESTAMPTZ NULL,
-        ad_id VARCHAR(128) NULL,
-        ad_name VARCHAR(255) NULL,
-        campaign_id VARCHAR(128) NULL,
-        campaign_name VARCHAR(255) NULL,
-        adset_id VARCHAR(128) NULL,
-        raw_response JSONB NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `);
-    await sequelize.query(`
-      CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_lead_ads_meta_lead_id
-        ON meta_lead_ads (meta_lead_id);
-    `);
+    await prepareTestDatabase();
 
     const first = mapMetaLead(
       {

@@ -17,6 +17,12 @@ interface MetaWebhookEventAttributes {
   lastError?: string | null;
   receivedAt: Date;
   processedAt?: Date | null;
+  nextAttemptAt?: Date | null;
+  processingStartedAt?: Date | null;
+  updatedAt?: Date;
+  requeueCount?: number;
+  lastRequeuedAt?: Date | null;
+  lastRequeuedBy?: string | null;
 }
 
 interface MetaWebhookEventCreationAttributes
@@ -31,6 +37,12 @@ interface MetaWebhookEventCreationAttributes
     | 'lastError'
     | 'receivedAt'
     | 'processedAt'
+    | 'nextAttemptAt'
+    | 'processingStartedAt'
+    | 'updatedAt'
+    | 'requeueCount'
+    | 'lastRequeuedAt'
+    | 'lastRequeuedBy'
   > {}
 
 class MetaWebhookEvent
@@ -50,6 +62,12 @@ class MetaWebhookEvent
   public lastError!: string | null;
   public receivedAt!: Date;
   public processedAt!: Date | null;
+  public nextAttemptAt!: Date | null;
+  public processingStartedAt!: Date | null;
+  public updatedAt!: Date;
+  public requeueCount!: number;
+  public lastRequeuedAt!: Date | null;
+  public lastRequeuedBy!: string | null;
 }
 
 MetaWebhookEvent.init(
@@ -117,6 +135,38 @@ MetaWebhookEvent.init(
       type: DataTypes.DATE,
       allowNull: true,
       field: 'processed_at'
+    },
+    nextAttemptAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'next_attempt_at'
+    },
+    processingStartedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'processing_started_at'
+    },
+    updatedAt: {
+      type: DataTypes.DATE,
+      allowNull: false,
+      defaultValue: DataTypes.NOW,
+      field: 'updated_at'
+    },
+    requeueCount: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+      field: 'requeue_count'
+    },
+    lastRequeuedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'last_requeued_at'
+    },
+    lastRequeuedBy: {
+      type: DataTypes.STRING(128),
+      allowNull: true,
+      field: 'last_requeued_by'
     }
   },
   {

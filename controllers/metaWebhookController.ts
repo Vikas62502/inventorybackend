@@ -7,6 +7,9 @@ import {
   persistMetaWebhookEvents,
   type PersistMetaWebhookEvents
 } from '../utils/metaWebhook/persistEvents';
+import { notifyMetaLeadWebhookEvents } from '../utils/metaLeadAds/webhookLeadWorker';
+
+export type OnMetaWebhookEventsPersisted = () => void;
 
 const queryString = (value: unknown): string | null => {
   if (typeof value === 'string') return value;
@@ -38,10 +41,12 @@ export const verifyMetaWebhook = (req: Request, res: Response): void => {
 };
 
 /**
- * POST /api/webhooks/meta — persist leadgen notifications, then acknowledge.
+ * POST /api/webhooks/meta — persist leadgen notifications, acknowledge, then
+ * wake the lead processor. Graph API fetching never happens inside the request.
  */
 export const createReceiveMetaWebhook = (
-  persist: PersistMetaWebhookEvents = persistMetaWebhookEvents
+  persist: PersistMetaWebhookEvents = persistMetaWebhookEvents,
+  onPersisted: OnMetaWebhookEventsPersisted = notifyMetaLeadWebhookEvents
 ) => {
   return async (req: Request, res: Response): Promise<void> => {
     const { appSecret } = getMetaWebhookConfig();
@@ -128,8 +133,10 @@ export const createReceiveMetaWebhook = (
 
     const events = extractMetaWebhookEvents(parsed);
 
+    let inserted = 0;
     try {
       const result = await persist(events);
+      inserted = result.inserted;
       logInfo('Meta webhook events persisted', {
         eventCount: events.length,
         inserted: result.inserted,
@@ -145,6 +152,15 @@ export const createReceiveMetaWebhook = (
         success: false,
         error: { code: 'SRV_001', message: 'Failed to persist webhook event' }
       });
+      return;
+    }
+
+    if (inserted > 0 && events.some((event) => event.processingStatus === 'pending')) {
+      try {
+        onPersisted();
+      } catch {
+        logWarn('Meta webhook processor notification failed');
+      }
     }
   };
 };

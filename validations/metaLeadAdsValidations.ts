@@ -9,6 +9,31 @@ export const parseMetaLeadFormId = (value: unknown): string | null => {
   return formId;
 };
 
+const EVENT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MAX_REQUEUE_EVENT_IDS = 100;
+
+/** Body `{ eventIds: string[] }`: 1..100 UUIDs, normalized to lowercase and de-duplicated. */
+export const parseMetaWebhookRequeueBody = (
+  body: unknown
+): { eventIds: string[] } | { error: string } => {
+  const raw = (body as { eventIds?: unknown } | null)?.eventIds;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { error: 'eventIds must be a non-empty array' };
+  }
+  if (raw.length > MAX_REQUEUE_EVENT_IDS) {
+    return { error: `eventIds may contain at most ${MAX_REQUEUE_EVENT_IDS} ids` };
+  }
+  const eventIds: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string' || !EVENT_ID_PATTERN.test(value.trim())) {
+      return { error: 'eventIds must contain only event UUIDs' };
+    }
+    const id = value.trim().toLowerCase();
+    if (!eventIds.includes(id)) eventIds.push(id);
+  }
+  return { eventIds };
+};
+
 const readSingleQueryValue = (value: unknown): string | null | undefined => {
   if (value == null || value === '') return undefined;
   if (typeof value === 'string' || typeof value === 'number') return String(value);

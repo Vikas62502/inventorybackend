@@ -144,6 +144,20 @@ const ensureMetaWebhookEventsTable = async (): Promise<void> => {
       CREATE INDEX IF NOT EXISTS idx_meta_webhook_events_page_id
         ON meta_webhook_events (page_id);
     `);
+    await sequelize.query(`
+      ALTER TABLE meta_webhook_events
+        ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS processing_started_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ADD COLUMN IF NOT EXISTS requeue_count INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS last_requeued_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS last_requeued_by VARCHAR(128) NULL;
+    `);
+    await sequelize.query(`
+      CREATE INDEX IF NOT EXISTS idx_meta_webhook_events_leadgen_queue
+        ON meta_webhook_events (processing_status, next_attempt_at, received_at)
+        WHERE field = 'leadgen';
+    `);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure meta_webhook_events table', { message });

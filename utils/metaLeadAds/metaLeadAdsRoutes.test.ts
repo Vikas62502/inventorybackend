@@ -5,23 +5,14 @@ import { after, before, describe, it } from 'node:test';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import sequelize from '../../config/database';
-import AccountManager from '../../models/AccountManager';
-import Dealer from '../../models/Dealer';
 import MetaLeadAd from '../../models/MetaLeadAd';
-import User from '../../models/User';
 import { createMetaLeadAdsRouter } from '../../routes/metaLeadAdsRoutes';
+import { removeTestAuthUsers, seedTestAuthUsers, type TestAuthUsers } from '../../tests/testDatabase';
 import { MetaGraphApiError } from './graphClient';
 import type { MetaLeadAdsControllerDeps } from '../../controllers/metaLeadAdsController';
 
 const TEST_TOKEN = 'test-page-token-should-never-leak';
 const FORM_ID = `step3form${randomUUID().replace(/-/g, '').slice(0, 16)}`;
-
-type AuthIds = {
-  adminId: string;
-  hrId: string;
-  dealerId: string;
-  agentId: string;
-};
 
 const listen = (deps: MetaLeadAdsControllerDeps): Promise<{ server: Server; baseUrl: string }> =>
   new Promise((resolve) => {
@@ -73,29 +64,23 @@ const assertNoSecrets = (text: string): void => {
   assert.equal(text.includes('access_token'), false);
   assert.equal(text.includes('pageAccessToken'), false);
   assert.equal(text.includes('META_PAGE_ACCESS_TOKEN'), false);
-  const configuredToken = String(process.env.META_PAGE_ACCESS_TOKEN || '').trim();
-  if (configuredToken) assert.equal(text.includes(configuredToken), false);
+  assert.equal(text.includes('META_SYSTEM_USER_ACCESS_TOKEN'), false);
+  assert.equal(text.includes('systemUserAccessToken'), false);
+  for (const key of ['META_PAGE_ACCESS_TOKEN', 'META_SYSTEM_USER_ACCESS_TOKEN']) {
+    const configuredToken = String(process.env[key] || '').trim();
+    if (configuredToken) assert.equal(text.includes(configuredToken), false);
+  }
 };
 
 describe('Meta Lead Ads API routes', () => {
   const previousToken = process.env.META_PAGE_ACCESS_TOKEN;
-  let ids: AuthIds;
+  const previousPageId = process.env.META_PAGE_ID;
+  let ids: TestAuthUsers;
 
   before(async () => {
     process.env.META_PAGE_ACCESS_TOKEN = TEST_TOKEN;
-    await sequelize.authenticate();
-
-    const admin = await User.findOne({ where: { role: 'admin', is_active: true } });
-    const agent = await User.findOne({ where: { role: 'agent', is_active: true } });
-    const hr = await AccountManager.findOne({ where: { role: 'hr', isActive: true } });
-    const dealer = await Dealer.findOne({ where: { role: 'dealer', isActive: true } });
-    assert.ok(admin && agent && hr && dealer, 'Auth test users are required');
-    ids = {
-      adminId: admin!.id,
-      hrId: hr!.id,
-      dealerId: dealer!.id,
-      agentId: agent!.id
-    };
+    process.env.META_PAGE_ID = 'page-step3';
+    ids = await seedTestAuthUsers();
 
     const now = new Date();
     for (let index = 1; index <= 3; index += 1) {
@@ -122,8 +107,11 @@ describe('Meta Lead Ads API routes', () => {
 
   after(async () => {
     await MetaLeadAd.destroy({ where: { formId: FORM_ID } });
+    await removeTestAuthUsers(ids);
     if (previousToken === undefined) delete process.env.META_PAGE_ACCESS_TOKEN;
     else process.env.META_PAGE_ACCESS_TOKEN = previousToken;
+    if (previousPageId === undefined) delete process.env.META_PAGE_ID;
+    else process.env.META_PAGE_ID = previousPageId;
     await sequelize.close();
   });
 
@@ -344,6 +332,50 @@ describe('Meta Lead Ads API routes', () => {
       assertNoSecrets(pageAuth.text);
     } finally {
       await closeServer(failing.server);
+    }
+  });
+
+  it('maps system user token failures to distinct codes and reports the token source', async () => {
+    const previousSystemToken = process.env.META_SYSTEM_USER_ACCESS_TOKEN;
+    process.env.META_SYSTEM_USER_ACCESS_TOKEN = 'test-system-user-token-should-never-leak';
+    const token = sign(ids.adminId, 'admin');
+    const cases: Array<[MetaGraphApiError['kind'], string]> = [
+      ['page_not_accessible', 'META_006'],
+      ['wrong_token_type', 'META_007'],
+      ['missing_lead_task', 'META_003'],
+      ['expired_token', 'META_002']
+    ];
+
+    try {
+      for (const [kind, code] of cases) {
+        const { server, baseUrl } = await listen({
+          listForms: async () => {
+            throw new MetaGraphApiError({ message: `failure ${kind}`, kind, code: 190 });
+          },
+          getPageIdentity: async () => {
+            throw new MetaGraphApiError({ message: `failure ${kind}`, kind, code: 190 });
+          }
+        });
+        try {
+          const forms = await request(baseUrl, '/api/meta/lead-forms', { token });
+          assert.equal(forms.status, 502);
+          assert.equal(forms.body.error.code, code);
+          assert.equal(forms.text.includes(`failure ${kind}`), false);
+          assertNoSecrets(forms.text);
+
+          const pageAuth = await request(baseUrl, '/api/meta/page-auth', { token });
+          assert.equal(pageAuth.status, 200);
+          assert.equal(pageAuth.body.data.authenticated, false);
+          assert.equal(pageAuth.body.data.reason, kind);
+          assert.equal(pageAuth.body.data.tokenSource, 'system_user');
+          assertNoSecrets(pageAuth.text);
+        } finally {
+          await closeServer(server);
+        }
+      }
+    } finally {
+      if (previousSystemToken === undefined) delete process.env.META_SYSTEM_USER_ACCESS_TOKEN;
+      else process.env.META_SYSTEM_USER_ACCESS_TOKEN = previousSystemToken;
     }
   });
 });

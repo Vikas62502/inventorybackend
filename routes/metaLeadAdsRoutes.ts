@@ -6,12 +6,23 @@ import {
   metaLeadAdsController,
   type MetaLeadAdsControllerDeps
 } from '../controllers/metaLeadAdsController';
+import {
+  createMetaWebhookEventsController,
+  metaWebhookEventsController,
+  type MetaWebhookEventsControllerDeps
+} from '../controllers/metaWebhookEventsController';
 
 const authorizeHrOrAdmin = requireAnyAccess(['hr', 'admin']);
 
-export const createMetaLeadAdsRouter = (deps?: MetaLeadAdsControllerDeps): Router => {
+export const createMetaLeadAdsRouter = (
+  deps?: MetaLeadAdsControllerDeps,
+  webhookEventDeps?: MetaWebhookEventsControllerDeps
+): Router => {
   const router: Router = express.Router();
   const controller = deps ? createMetaLeadAdsController(deps) : metaLeadAdsController;
+  const webhookEvents = webhookEventDeps
+    ? createMetaWebhookEventsController(webhookEventDeps)
+    : metaWebhookEventsController;
 
   router.use(authenticate);
   router.use(authorizeHrOrAdmin);
@@ -20,6 +31,8 @@ export const createMetaLeadAdsRouter = (deps?: MetaLeadAdsControllerDeps): Route
   router.get('/lead-forms/:formId/leads', controller.listFormLeads);
   router.post('/sync-leads', controller.syncMetaLeads);
   router.get('/page-auth', controller.pageAuth);
+  router.get('/webhook-events/status', webhookEvents.status);
+  router.post('/webhook-events/requeue', webhookEvents.requeueEvents);
 
   return router;
 };

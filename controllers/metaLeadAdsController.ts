@@ -72,8 +72,22 @@ const mapUpstreamError = (
     if (error.kind === 'expired_token') {
       return { status: 502, code: 'META_002', message: 'Meta page authentication failed' };
     }
-    if (error.kind === 'permission') {
+    if (error.kind === 'permission' || error.kind === 'missing_lead_task') {
       return { status: 502, code: 'META_003', message: 'Meta Lead Ads permission denied' };
+    }
+    if (error.kind === 'page_not_accessible') {
+      return {
+        status: 502,
+        code: 'META_006',
+        message: 'Meta page is not accessible with the configured system user'
+      };
+    }
+    if (error.kind === 'wrong_token_type') {
+      return {
+        status: 502,
+        code: 'META_007',
+        message: 'Meta Lead Ads requires a Page access token'
+      };
     }
     if (error.kind === 'rate_limit') {
       return { status: 429, code: 'META_004', message: 'Meta Lead Ads rate limit reached' };
@@ -263,6 +277,7 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
           authenticated: false,
           pageId: config.pageId,
           pageName: null,
+          tokenSource: null,
           reason: 'not_configured'
         }
       });
@@ -278,12 +293,19 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
           authenticated: true,
           pageId: identity.id || config.pageId,
           pageName: identity.name ?? null,
+          tokenSource: config.tokenSource ?? null,
           reason: null
         }
       });
     } catch (error) {
       const reason = error instanceof MetaGraphApiError ? error.kind : 'unavailable';
-      logWarn('Meta page authentication check failed', { reason });
+      logWarn('Meta page authentication check failed', {
+        reason,
+        tokenSource: config.tokenSource ?? null,
+        status: error instanceof MetaGraphApiError ? error.status : null,
+        code: error instanceof MetaGraphApiError ? error.code : null,
+        subcode: error instanceof MetaGraphApiError ? error.subcode : null
+      });
       res.status(200).json({
         success: true,
         data: {
@@ -291,6 +313,7 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
           authenticated: false,
           pageId: config.pageId,
           pageName: null,
+          tokenSource: config.tokenSource ?? null,
           reason
         }
       });

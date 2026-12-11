@@ -1,9 +1,11 @@
+import { createHash } from 'crypto';
 import {
   buildMetaGraphUrl,
   getMetaLeadAdsConfig,
   type MetaLeadAdsConfig
 } from '../../config/metaLeadAds';
 import { logWarn } from '../loggerHelper';
+import { isMetaNumericId } from './metaIds';
 
 export type MetaGraphPaging = {
   cursors?: { before?: string; after?: string };
@@ -48,14 +50,26 @@ export type MetaPageIdentity = {
   name?: string | null;
 };
 
+export type MetaPageAccount = {
+  id: string;
+  name?: string | null;
+  access_token?: string | null;
+  tasks?: string[] | null;
+};
+
 export class MetaGraphApiError extends Error {
   readonly status: number | null;
   readonly code: number | null;
   readonly subcode: number | null;
+  readonly graphType: string | null;
+  readonly fbtraceId: string | null;
   readonly retryable: boolean;
   readonly kind:
     | 'not_configured'
     | 'expired_token'
+    | 'wrong_token_type'
+    | 'page_not_accessible'
+    | 'missing_lead_task'
     | 'permission'
     | 'rate_limit'
     | 'graph_error'
@@ -67,6 +81,8 @@ export class MetaGraphApiError extends Error {
     status?: number | null;
     code?: number | null;
     subcode?: number | null;
+    graphType?: string | null;
+    fbtraceId?: string | null;
     retryable?: boolean;
     kind: MetaGraphApiError['kind'];
   }) {
@@ -75,6 +91,8 @@ export class MetaGraphApiError extends Error {
     this.status = input.status ?? null;
     this.code = input.code ?? null;
     this.subcode = input.subcode ?? null;
+    this.graphType = input.graphType ?? null;
+    this.fbtraceId = input.fbtraceId ?? null;
     this.retryable = Boolean(input.retryable);
     this.kind = input.kind;
   }
@@ -102,58 +120,83 @@ const RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80004]);
 const redactUrl = (url: string): string =>
   url.replace(/access_token=[^&]+/gi, 'access_token=[redacted]');
 
+const sanitizeGraphMessage = (message: unknown): string | null => {
+  const text = String(message ?? '').trim();
+  if (!text) return null;
+  return text
+    .replace(/access_token=[^&\s]+/gi, 'access_token=[redacted]')
+    .replace(/EAA[A-Za-z0-9]{10,}/g, '[redacted]')
+    .slice(0, 300);
+};
+
+const WRONG_TOKEN_TYPE_PATTERN = /must be called with a page access token/i;
+
+type GraphErrorBody = {
+  message?: string;
+  type?: string;
+  code?: number;
+  error_subcode?: number;
+  fbtrace_id?: string;
+};
+
 const classifyGraphError = (
   status: number,
   payload: unknown
 ): MetaGraphApiError => {
   const error =
     payload && typeof payload === 'object'
-      ? (payload as { error?: { message?: string; code?: number; error_subcode?: number } }).error
+      ? (payload as { error?: GraphErrorBody }).error
       : undefined;
-  const code = typeof error?.code === 'number' ? error.code : null;
-  const subcode = typeof error?.error_subcode === 'number' ? error.error_subcode : null;
-  const message = error?.message || `Meta Graph API request failed with status ${status}`;
+  const details = {
+    status,
+    code: typeof error?.code === 'number' ? error.code : null,
+    subcode: typeof error?.error_subcode === 'number' ? error.error_subcode : null,
+    graphType: typeof error?.type === 'string' ? error.type : null,
+    fbtraceId: typeof error?.fbtrace_id === 'string' ? error.fbtrace_id : null
+  };
+  const { code } = details;
+  const graphMessage = String(error?.message || '');
 
+  if (code === 190 && WRONG_TOKEN_TYPE_PATTERN.test(graphMessage)) {
+    return new MetaGraphApiError({
+      ...details,
+      message: 'Meta Lead Ads requires a Page access token',
+      kind: 'wrong_token_type'
+    });
+  }
   if (code === 190 || status === 401) {
     return new MetaGraphApiError({
-      message: 'Meta page access token is invalid or expired',
-      status,
-      code,
-      subcode,
+      ...details,
+      message: 'Meta access token is invalid or expired',
       kind: 'expired_token'
     });
   }
   if (status === 429 || (code != null && RATE_LIMIT_CODES.has(code))) {
     return new MetaGraphApiError({
+      ...details,
       message: 'Meta Graph API rate limit reached',
-      status,
-      code,
-      subcode,
       retryable: true,
       kind: 'rate_limit'
     });
   }
   if (code === 10 || code === 200 || status === 403) {
     return new MetaGraphApiError({
+      ...details,
       message: 'Meta Graph API permission denied for this page token',
-      status,
-      code,
-      subcode,
       kind: 'permission'
     });
   }
   return new MetaGraphApiError({
-    message,
-    status,
-    code,
-    subcode,
+    ...details,
+    message: sanitizeGraphMessage(graphMessage) || `Meta Graph API request failed with status ${status}`,
     retryable: status >= 500,
     kind: 'graph_error'
   });
 };
 
 const requireConfig = (config: MetaLeadAdsConfig): void => {
-  if (!config.configured || !config.pageAccessToken || !config.pageId) {
+  const hasToken = Boolean(config.systemUserAccessToken || config.pageAccessToken);
+  if (!config.configured || !hasToken || !config.pageId) {
     throw new MetaGraphApiError({
       message: 'Meta Lead Ads Graph API is not configured',
       kind: 'not_configured'
@@ -185,10 +228,18 @@ const graphGet = async <T>(
 
     if (!response.ok) {
       const error = classifyGraphError(response.status, payload);
+      const graphError =
+        payload && typeof payload === 'object'
+          ? (payload as { error?: GraphErrorBody }).error
+          : undefined;
       logWarn('Meta Lead Ads Graph API request failed', {
         status: response.status,
         kind: error.kind,
         code: error.code,
+        subcode: error.subcode,
+        type: error.graphType,
+        fbtraceId: error.fbtraceId,
+        metaMessage: sanitizeGraphMessage(graphError?.message),
         url: redactUrl(url)
       });
       throw error;
@@ -222,12 +273,14 @@ const withToken = (url: string, token: string): string => {
 
 const fetchAllPages = async <T>(
   firstUrl: string,
-  options: MetaGraphRequestOptions = {}
+  options: MetaGraphRequestOptions = {},
+  token?: string
 ): Promise<T[]> => {
   const config = options.config || getMetaLeadAdsConfig();
   requireConfig(config);
+  const accessToken = token || (config.pageAccessToken as string);
   const items: T[] = [];
-  let nextUrl: string | null = withToken(firstUrl, config.pageAccessToken as string);
+  let nextUrl: string | null = withToken(firstUrl, accessToken);
   let pages = 0;
 
   while (nextUrl && pages < 100) {
@@ -237,36 +290,145 @@ const fetchAllPages = async <T>(
     });
     if (Array.isArray(page?.data)) items.push(...page.data);
     const following: string | undefined = page?.paging?.next;
-    nextUrl = following ? withToken(following, config.pageAccessToken as string) : null;
+    nextUrl = following ? withToken(following, accessToken) : null;
     pages += 1;
   }
 
   return items;
 };
 
-export const getPageIdentity = async (
+const LEAD_ACCESS_TASK = 'MANAGE_LEADS';
+const pageTokenCache = new Map<string, string>();
+
+const pageTokenCacheKey = (config: MetaLeadAdsConfig): string =>
+  createHash('sha256')
+    .update(`${config.apiVersion}|${config.pageId}|${config.systemUserAccessToken}`)
+    .digest('hex');
+
+export const clearMetaPageTokenCache = (): void => {
+  pageTokenCache.clear();
+};
+
+/** Lists the pages a system user can access. Results include page access tokens: never log them. */
+export const getSystemUserPageAccounts = async (
   options: MetaGraphRequestOptions = {}
-): Promise<MetaPageIdentity> => {
+): Promise<MetaPageAccount[]> => {
   const config = options.config || getMetaLeadAdsConfig();
   requireConfig(config);
-  const url = new URL(buildMetaGraphUrl(config.pageId as string, config));
-  url.searchParams.set('fields', 'id,name');
-  return graphGet<MetaPageIdentity>(withToken(url.toString(), config.pageAccessToken as string), {
-    ...options,
-    config
-  });
+  if (!config.systemUserAccessToken) {
+    throw new MetaGraphApiError({
+      message: 'Meta system user access token is not configured',
+      kind: 'not_configured'
+    });
+  }
+  const url = new URL(buildMetaGraphUrl('me/accounts', config));
+  url.searchParams.set('fields', 'id,name,access_token,tasks');
+  url.searchParams.set('limit', '100');
+  return fetchAllPages<MetaPageAccount>(
+    url.toString(),
+    { ...options, config },
+    config.systemUserAccessToken
+  );
 };
+
+const resolvePageAccessToken = async (
+  options: MetaGraphRequestOptions & { config: MetaLeadAdsConfig },
+  forceRefresh: boolean
+): Promise<{ token: string; fromCache: boolean }> => {
+  const key = pageTokenCacheKey(options.config);
+  const cached = forceRefresh ? undefined : pageTokenCache.get(key);
+  if (cached) return { token: cached, fromCache: true };
+
+  const accounts = await getSystemUserPageAccounts(options);
+  const account = accounts.find((item) => String(item?.id) === options.config.pageId);
+  if (!account || !account.access_token) {
+    logWarn('Meta system user cannot access the configured page', {
+      pageId: options.config.pageId,
+      accessiblePageCount: accounts.length
+    });
+    throw new MetaGraphApiError({
+      message: 'Meta page is not accessible with the configured system user',
+      kind: 'page_not_accessible'
+    });
+  }
+  if (Array.isArray(account.tasks) && !account.tasks.includes(LEAD_ACCESS_TASK)) {
+    logWarn('Meta system user lacks lead access on the configured page', {
+      pageId: options.config.pageId,
+      tasks: account.tasks
+    });
+    throw new MetaGraphApiError({
+      message: 'Meta system user lacks MANAGE_LEADS on the configured page',
+      kind: 'missing_lead_task'
+    });
+  }
+
+  pageTokenCache.set(key, account.access_token);
+  return { token: account.access_token, fromCache: false };
+};
+
+/**
+ * Runs a page-scoped request with a Page access token. With a system user token,
+ * the Page token is resolved from /me/accounts and re-resolved once on error 190.
+ */
+const withPageAccess = async <T>(
+  options: MetaGraphRequestOptions,
+  run: (pageOptions: MetaGraphRequestOptions & { config: MetaLeadAdsConfig }) => Promise<T>
+): Promise<T> => {
+  const config = options.config || getMetaLeadAdsConfig();
+  requireConfig(config);
+  if (!config.systemUserAccessToken) {
+    return run({ ...options, config });
+  }
+
+  const attempt = async (forceRefresh: boolean): Promise<{ value?: T; error?: unknown; fromCache: boolean }> => {
+    const { token, fromCache } = await resolvePageAccessToken({ ...options, config }, forceRefresh);
+    const pageConfig: MetaLeadAdsConfig = {
+      ...config,
+      pageAccessToken: token,
+      systemUserAccessToken: null,
+      tokenSource: 'page',
+      configured: true
+    };
+    try {
+      return { value: await run({ ...options, config: pageConfig }), fromCache };
+    } catch (error) {
+      return { error, fromCache };
+    }
+  };
+
+  const first = await attempt(false);
+  if (!('error' in first)) return first.value as T;
+  const staleToken =
+    first.fromCache && first.error instanceof MetaGraphApiError && first.error.code === 190;
+  if (!staleToken) throw first.error;
+
+  pageTokenCache.delete(pageTokenCacheKey(config));
+  const second = await attempt(true);
+  if ('error' in second) throw second.error;
+  return second.value as T;
+};
+
+export const getPageIdentity = async (
+  options: MetaGraphRequestOptions = {}
+): Promise<MetaPageIdentity> =>
+  withPageAccess(options, async ({ config, ...rest }) => {
+    const url = new URL(buildMetaGraphUrl(config.pageId as string, config));
+    url.searchParams.set('fields', 'id,name');
+    return graphGet<MetaPageIdentity>(withToken(url.toString(), config.pageAccessToken as string), {
+      ...rest,
+      config
+    });
+  });
 
 export const getLeadForms = async (
   options: MetaGraphRequestOptions = {}
-): Promise<MetaLeadForm[]> => {
-  const config = options.config || getMetaLeadAdsConfig();
-  requireConfig(config);
-  const url = new URL(buildMetaGraphUrl(`${config.pageId}/leadgen_forms`, config));
-  url.searchParams.set('fields', 'id,name,status');
-  url.searchParams.set('limit', '100');
-  return fetchAllPages<MetaLeadForm>(url.toString(), { ...options, config });
-};
+): Promise<MetaLeadForm[]> =>
+  withPageAccess(options, async ({ config, ...rest }) => {
+    const url = new URL(buildMetaGraphUrl(`${config.pageId}/leadgen_forms`, config));
+    url.searchParams.set('fields', 'id,name,status');
+    url.searchParams.set('limit', '100');
+    return fetchAllPages<MetaLeadForm>(url.toString(), { ...rest, config });
+  });
 
 const NESTED_LEAD_FIELDS =
   'id,created_time,field_data,ad_id,form_id,campaign_id,adset_id,ad_name,campaign_name';
@@ -301,9 +463,13 @@ const followLeadPages = async (
  */
 export const getLeadFormsWithLeads = async (
   options: MetaGraphRequestOptions = {}
+): Promise<Array<MetaLeadForm & { leadsList: MetaLeadRecord[]; leadsError?: string }>> =>
+  withPageAccess(options, (pageOptions) => fetchLeadFormsWithLeads(pageOptions));
+
+const fetchLeadFormsWithLeads = async (
+  options: MetaGraphRequestOptions & { config: MetaLeadAdsConfig }
 ): Promise<Array<MetaLeadForm & { leadsList: MetaLeadRecord[]; leadsError?: string }>> => {
-  const config = options.config || getMetaLeadAdsConfig();
-  requireConfig(config);
+  const { config } = options;
   const url = new URL(buildMetaGraphUrl(`${config.pageId}/leadgen_forms`, config));
   url.searchParams.set(
     'fields',
@@ -355,8 +521,6 @@ export const getLeadsByFormId = async (
   formId: string,
   options: MetaGraphRequestOptions = {}
 ): Promise<MetaLeadRecord[]> => {
-  const config = options.config || getMetaLeadAdsConfig();
-  requireConfig(config);
   const id = String(formId || '').trim();
   if (!id) {
     throw new MetaGraphApiError({
@@ -364,18 +528,18 @@ export const getLeadsByFormId = async (
       kind: 'graph_error'
     });
   }
-  const url = new URL(buildMetaGraphUrl(`${id}/leads`, config));
-  url.searchParams.set('fields', LEAD_FIELDS);
-  url.searchParams.set('limit', '100');
-  return fetchAllPages<MetaLeadRecord>(url.toString(), { ...options, config });
+  return withPageAccess(options, async ({ config, ...rest }) => {
+    const url = new URL(buildMetaGraphUrl(`${id}/leads`, config));
+    url.searchParams.set('fields', LEAD_FIELDS);
+    url.searchParams.set('limit', '100');
+    return fetchAllPages<MetaLeadRecord>(url.toString(), { ...rest, config });
+  });
 };
 
 export const getLeadById = async (
   leadId: string,
   options: MetaGraphRequestOptions = {}
 ): Promise<MetaLeadRecord> => {
-  const config = options.config || getMetaLeadAdsConfig();
-  requireConfig(config);
   const id = String(leadId || '').trim();
   if (!id) {
     throw new MetaGraphApiError({
@@ -383,10 +547,18 @@ export const getLeadById = async (
       kind: 'graph_error'
     });
   }
-  const url = new URL(buildMetaGraphUrl(id, config));
-  url.searchParams.set('fields', LEAD_FIELDS);
-  return graphGet<MetaLeadRecord>(withToken(url.toString(), config.pageAccessToken as string), {
-    ...options,
-    config
+  if (!isMetaNumericId(id)) {
+    throw new MetaGraphApiError({
+      message: 'leadId is not a valid Meta id',
+      kind: 'graph_error'
+    });
+  }
+  return withPageAccess(options, async ({ config, ...rest }) => {
+    const url = new URL(buildMetaGraphUrl(id, config));
+    url.searchParams.set('fields', LEAD_FIELDS);
+    return graphGet<MetaLeadRecord>(withToken(url.toString(), config.pageAccessToken as string), {
+      ...rest,
+      config
+    });
   });
 };
