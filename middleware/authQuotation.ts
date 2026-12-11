@@ -720,9 +720,10 @@ export const authorizeFinalConfirmationUploader = (
   });
 };
 
-// Allow quotation-document editors: dealer/admin, account-management/hr, baldev/confirmation.
+// Allow quotation-document editors: dealer/admin, account-management/hr, baldev/confirmation,
+// plus visitor/installer/metering (for expenseProof uploads; controller restricts non-expenseProof fields).
 export const authorizeQuotationDocumentsEditor = (req: Request, res: Response, next: NextFunction): void => {
-  if (req.dealer) {
+  if (req.dealer || req.visitor) {
     next();
     return;
   }
@@ -733,9 +734,19 @@ export const authorizeQuotationDocumentsEditor = (req: Request, res: Response, n
       req.user.role === 'hr' ||
       req.user.role === 'baldev' ||
       req.user.role === 'confirmation' ||
+      req.user.role === 'installer' ||
+      req.user.role === 'installation-team' ||
+      req.user.role === 'metering' ||
+      req.user.role === 'visitor' ||
       req.user.role === 'admin' ||
       req.user.role === 'super-admin' ||
-      req.user.role === 'super-admin-manager'
+      req.user.role === 'super-admin-manager' ||
+      allowByAccess(req, 'quotation') ||
+      allowByAccess(req, 'visitor') ||
+      allowByAccess(req, 'installation') ||
+      allowByAccess(req, 'metering') ||
+      allowByAccess(req, 'final_confirmation') ||
+      allowByAccess(req, 'accounts')
     )
   ) {
     next();

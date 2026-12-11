@@ -65,7 +65,7 @@ import {
   parseTruthyFlag
 } from '../utils/installationPartialApi';
 import { buildFinalConfirmationApiFields, buildFinalConfirmationApiFieldsMany } from '../utils/finalConfirmationDocuments';
-import { resolveBrowsableMediaUrlMap } from '../utils/s3Service';
+import { resolveBrowsableMediaUrl, resolveBrowsableMediaUrlMap } from '../utils/s3Service';
 import { assertInstallationUploadAllowed } from '../utils/installationUploadState';
 
 const assertInstallationTeamQuotationScope = (req: Request, quotation: Quotation, res: Response): boolean => {
@@ -1352,16 +1352,35 @@ const parseOptionalNonNegativeDecimal = (v: unknown): number | null | undefined 
 
 const parseExtraExpensesJson = (
   raw: unknown
-): { lines: Array<{ description: string; amount: number }>; total: number } | 'invalid' | 'empty' => {
+):
+  | {
+      lines: Array<{
+        description: string;
+        amount: number;
+        proofUrl?: string;
+        proof_url?: string;
+        proofName?: string;
+        proof_name?: string;
+      }>;
+      total: number;
+    }
+  | 'invalid'
+  | 'empty' => {
   const str = parseTrimmedString(raw);
   if (str === undefined) return 'empty';
   try {
     const arr = JSON.parse(str);
     if (!Array.isArray(arr)) return 'invalid';
-    const lines = arr.map((row: any) => ({
-      description: typeof row?.description === 'string' ? row.description : '',
-      amount: Math.max(0, Number(row?.amount) || 0)
-    }));
+    const lines = arr.map((row: any) => {
+      const proofUrl = String(row?.proofUrl ?? row?.proof_url ?? '').trim();
+      const proofName = String(row?.proofName ?? row?.proof_name ?? '').trim();
+      return {
+        description: typeof row?.description === 'string' ? row.description : '',
+        amount: Math.max(0, Number(row?.amount) || 0),
+        ...(proofUrl ? { proofUrl, proof_url: proofUrl } : {}),
+        ...(proofName ? { proofName, proof_name: proofName } : {})
+      };
+    });
     const total = lines.reduce((sum, l) => sum + l.amount, 0);
     return { lines, total };
   } catch {
@@ -2558,14 +2577,36 @@ export const installerUploadDocuments = async (req: Request, res: Response): Pro
       await quotation.update(quotationPatch as any);
     }
 
-    // §94 / §CY — installation expenses are stored as PENDING (Accounts approves; never auto-approved).
+    // §94 / §CY + §DG — installation expenses are stored as PENDING (Accounts approves; never auto-approved).
+    // Also capture expenseProofUrl / expenseProof file on installation site-addition (never as a completion photo).
     if (extraParsed) {
+      let installProofUrl: string | null | undefined =
+        parseTrimmedString(body.expenseProofUrl ?? body.expense_proof_url ?? body.proofUrl ?? body.proof_url) ||
+        undefined;
+      let installProofName: string | null | undefined =
+        parseTrimmedString(body.expenseProofName ?? body.expense_proof_name ?? body.proofName ?? body.proof_name) ||
+        undefined;
+      const expenseProofFile = files.find((f) => f.fieldname === 'expenseProof');
+      if (expenseProofFile) {
+        if (!installProofName && expenseProofFile.originalname) {
+          installProofName = expenseProofFile.originalname;
+        }
+        if (!installProofUrl) {
+          const uploadedKeyOrUrl = await uploadFileToS3(expenseProofFile, String(quotation.id), 'additional_expense');
+          installProofUrl =
+            (await resolveBrowsableMediaUrl(uploadedKeyOrUrl, 7 * 24 * 60 * 60)) || uploadedKeyOrUrl;
+        }
+      }
       await upsertSiteAdditionStage(
         String(quotation.id),
         'installation',
         parseSiteAdditionLines(extraParsed.lines),
         await resolveSiteAdditionActor(req),
-        { sourceStatus: 'installation_upload' }
+        {
+          sourceStatus: 'installation_upload',
+          proofUrl: installProofUrl,
+          proofName: installProofName
+        }
       );
     }
 

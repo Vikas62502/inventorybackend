@@ -322,7 +322,7 @@ const buildSpecRows = (
       brandModel: (() => {
         const brand = pick(p.earthingWireBrand);
         const wire = pick(p.earthingWireSize);
-        const brandLabel = !brand || asPerSet(brand) || /^jmp$/i.test(brand) ? 'Polycab' : brand;
+        const brandLabel = !brand || asPerSet(brand) ? 'JMP' : brand;
         if (!wire || asPerSet(wire)) return `${brandLabel} Green Earthing Wire`;
         return `${brandLabel} Green Earthing Wire ${wire}`;
       })(),

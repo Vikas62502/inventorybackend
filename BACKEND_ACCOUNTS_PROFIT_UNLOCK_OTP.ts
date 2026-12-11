@@ -7,6 +7,9 @@
  * /approval-otp/send + /verify; quotationId ACCOUNTS-SITE-PROFIT (no QT/OO row);
  * SMS "accounts cost of site unlock"; auth admin/Accounts (HANDOFF §110).
  * Unlock all vs single row = SPA only after the same verify — no extra BE route.
+ * UPDATE Dec 11 2026 — ₹0 is always visible (no OTP); amounts > ₹0 stay locked.
+ *   SPA rule only. Accounts rows keep returning numeric Cost of site + Profit
+ *   (including 0) — never omit, null, or mask 0. No lock flag and no new route.
  * Frontend (Accounts → Payments):
  *   Cost of site + Profit (table, Total Profit card, Manage modal) are blurred.
  *   Two SPA unlock modes (same OTP gate — no extra backend route):

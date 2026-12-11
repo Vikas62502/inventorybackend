@@ -3230,7 +3230,7 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 
 **Status: implemented** — HANDOFF **§110** · `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts`
 
-Purpose `accounts_profit_unlock` on `/approval-otp/send` + `/verify` with sentinel `quotationId` `ACCOUNTS-SITE-PROFIT`; SMS to Kamlesh/Sunil/HR; 4-digit / 30 min; auth Accounts/admin. **Unlock all** and **single unlock** share that same OTP — which rows clear after verify is frontend-only (no per-row OTP id, no lock route).
+Purpose `accounts_profit_unlock` on `/approval-otp/send` + `/verify` with sentinel `quotationId` `ACCOUNTS-SITE-PROFIT`; SMS to Kamlesh/Sunil/HR; 4-digit / 30 min; auth Accounts/admin. **Unlock all** and **single unlock** share that same OTP — which rows clear after verify is frontend-only (no per-row OTP id, no lock route). **Dec 11:** ₹0 Cost of site / Profit is shown in the browser with no OTP; amounts > ₹0 stay locked until the same verify. Accounts rows keep returning numeric Cost of site and Profit, including `0` (never omit, null, or mask `0`); no lock flag and no new route.
 
 ## §DD — Accounts PI Upload tab (sent to installer / Outside only) — Dec 10 2026
 
@@ -3249,6 +3249,18 @@ Distinct openable https for `rowDiagramImage` / `geotagImage` / `meterImage` / `
 **Status: implemented** — HANDOFF **§113** · `BACKEND_HR_ASSIGN_LEADS_CSV.ts`
 
 Parse `dealerIds[]` / repeated `dealerIds` / JSON string; resolve `dealer_<uuid>`, bare UUID, `users.id`, and username; accept quotation-access dealers, visitors, and ops; treat `isActive` null as active; parse Contact No. / Mobile aliases; read multipart `file` or `csvFile`; keep upload at 1 active lead per dealer; Manage dealers pool replace uses the same resolve.
+
+## §DG — Dealer Office Other expense (approval, then add to profit) — Dec 11 2026
+
+**Status: implemented** — HANDOFF **§114** · `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts`
+
+`GET /dealers/me/dealer-office` (`office_inside` subvendor check for quotation Add expenses button; no dealer nav tab), `POST /quotations/:id/documents/upload` (`field=expenseProof`, once per row, browser-openable URL), `POST /quotations/:id/dealer-office-other-expenses` (own dealer + `office_inside` only; per-line `proofUrl` required on every positive line → `400 OTHER_EXPENSE_PROOF`; unchanged lines keep decision, any line change resets to `pending`), `POST /quotations/:id/dealer-office-other-expenses/verify` (Accounts/Admin), optional `GET /quotations/dealer-office-other-expenses`; quotation GET echoes `dealerOfficeOtherExpenses.lines[]` with per-line `proofUrl`/`proofName` + `dealerOfficeOtherExpenseTotal` (approved only); site-addition stages + `extraExpensesJson` store and echo per-line `proofUrl`/`proofName`.
+
+## §DH — Earthing wire brand + size on quotations — Dec 11 2026
+
+**Status: implemented** — HANDOFF **§115** · `BACKEND_EARTHING_WIRE.md`
+
+Store `products.earthingWireBrand` (`earthing_wire_brand`, default `JMP`) and `products.earthingWireSize` (`earthing_wire_size`, default `As per Set`) exactly as sent on create/update; echo both camelCase and snake_case on GET; no `JMP → Polycab` rewrite in proposal PDF.
 
 ---
 
@@ -3289,4 +3301,6 @@ Parse `dealerIds[]` / repeated `dealerIds` / JSON string; resolve `dealer_<uuid>
 | `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` | Accounts PI Upload tab lean queue (§DD / FE §99) |
 | `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` | Visit completion media openability (§DE / FE §100) |
 | `BACKEND_HR_ASSIGN_LEADS_CSV.ts` | HR Assign Leads CSV + dealer pool resolve (§DF / FE §101) |
+| `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` | Dealer Office Other expense (§DG / FE §102) |
+| `BACKEND_EARTHING_WIRE.md` | Earthing wire brand + size on quotations (§DH / FE §103) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

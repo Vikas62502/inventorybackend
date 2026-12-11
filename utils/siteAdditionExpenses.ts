@@ -18,7 +18,14 @@ export const SITE_ADDITION_STAGES = [
 ] as const;
 export type SiteAdditionStage = (typeof SITE_ADDITION_STAGES)[number];
 export type SiteAdditionVerification = 'pending' | 'approved' | 'rejected';
-export type SiteAdditionLine = { description: string; amount: number };
+export type SiteAdditionLine = {
+  description: string;
+  amount: number;
+  proofUrl?: string;
+  proof_url?: string;
+  proofName?: string;
+  proof_name?: string;
+};
 
 export const isSiteAdditionStage = (v: unknown): v is SiteAdditionStage =>
   (SITE_ADDITION_STAGES as readonly string[]).includes(String(v));
@@ -53,9 +60,13 @@ export const parseSiteAdditionLines = (raw: unknown): SiteAdditionLine[] => {
     if (!row || typeof row !== 'object') continue;
     const amount = money(row.amount);
     if (!(amount > 0)) continue;
+    const proofUrl = String(row.proofUrl ?? row.proof_url ?? '').trim();
+    const proofName = String(row.proofName ?? row.proof_name ?? '').trim();
     out.push({
       description: String(row.description ?? '').trim().slice(0, 500) || 'Expense',
-      amount
+      amount,
+      ...(proofUrl ? { proofUrl, proof_url: proofUrl } : {}),
+      ...(proofName ? { proofName, proof_name: proofName } : {})
     });
   }
   return out;
@@ -83,6 +94,8 @@ type StageRow = {
   verifiedAt: string | null;
   verifiedByLabel: string;
   verifyRemarks: string;
+  proofUrl: string;
+  proofName: string;
 };
 
 export type SiteAdditionStageApi = {
@@ -96,6 +109,10 @@ export type SiteAdditionStageApi = {
   verifiedAt: string;
   verifiedByLabel: string;
   verifyRemarks: string;
+  proofUrl: string;
+  proof_url: string;
+  proofName: string;
+  proof_name: string;
 };
 
 const emptyStage = (): SiteAdditionStageApi => ({
@@ -107,7 +124,11 @@ const emptyStage = (): SiteAdditionStageApi => ({
   submittedByRole: '',
   verifiedAt: '',
   verifiedByLabel: '',
-  verifyRemarks: ''
+  verifyRemarks: '',
+  proofUrl: '',
+  proof_url: '',
+  proofName: '',
+  proof_name: ''
 });
 
 const toIso = (v: unknown): string => {
@@ -128,13 +149,22 @@ const mapRow = (r: any): StageRow => ({
   submittedByRole: String(r.submitted_by_role ?? ''),
   verifiedAt: toIso(r.verified_at) || null,
   verifiedByLabel: String(r.verified_by_label ?? ''),
-  verifyRemarks: String(r.verify_remarks ?? '')
+  verifyRemarks: String(r.verify_remarks ?? ''),
+  proofUrl: String(r.proof_url ?? '').trim(),
+  proofName: String(r.proof_name ?? '').trim()
 });
 
 const stageFromRows = (rows: StageRow[]): SiteAdditionStageApi => {
   if (!rows.length) return emptyStage();
   const head = rows[0];
-  const lines = rows.map((r) => ({ description: r.description, amount: r.amount }));
+  const lines: SiteAdditionLine[] = rows.map((r) => ({
+    description: r.description,
+    amount: r.amount,
+    ...(r.proofUrl ? { proofUrl: r.proofUrl, proof_url: r.proofUrl } : {}),
+    ...(r.proofName ? { proofName: r.proofName, proof_name: r.proofName } : {})
+  }));
+  const proofUrl = head.proofUrl || rows.find((r) => r.proofUrl)?.proofUrl || '';
+  const proofName = head.proofName || rows.find((r) => r.proofName)?.proofName || '';
   return {
     lines,
     total: sumSiteAdditionLines(lines),
@@ -144,7 +174,11 @@ const stageFromRows = (rows: StageRow[]): SiteAdditionStageApi => {
     submittedByRole: head.submittedByRole,
     verifiedAt: head.verifiedAt || '',
     verifiedByLabel: head.verifiedByLabel,
-    verifyRemarks: head.verifyRemarks
+    verifyRemarks: head.verifyRemarks,
+    proofUrl,
+    proof_url: proofUrl,
+    proofName,
+    proof_name: proofName
   };
 };
 
@@ -194,7 +228,7 @@ export const loadSiteAdditionFieldsMap = async (
     const rows = (await sequelize.query(
       `SELECT id, quotation_id, stage, description, amount, approved_at, verification,
               submitted_by_user_id, submitted_by_label, submitted_by_role,
-              verified_at, verified_by_label, verify_remarks
+              verified_at, verified_by_label, verify_remarks, proof_url, proof_name
          FROM quotation_site_addition_expenses
         WHERE quotation_id IN (:ids)
         ORDER BY created_at ASC, id ASC`,
@@ -225,7 +259,12 @@ export const loadSiteAdditionFields = async (quotationId: string): Promise<SiteA
 
 const sameLines = (a: SiteAdditionLine[], b: SiteAdditionLine[]): boolean =>
   a.length === b.length &&
-  a.every((l, i) => l.description === b[i].description && money(l.amount) === money(b[i].amount));
+  a.every(
+    (l, i) =>
+      l.description === b[i].description &&
+      money(l.amount) === money(b[i].amount) &&
+      String(l.proofUrl ?? l.proof_url ?? '').trim() === String(b[i].proofUrl ?? b[i].proof_url ?? '').trim()
+  );
 
 /**
  * Replace a stage's lines. Always `pending` unless the lines are unchanged and an
@@ -237,13 +276,21 @@ export const upsertSiteAdditionStage = async (
   stage: SiteAdditionStage,
   lines: SiteAdditionLine[],
   actor: SiteAdditionActor,
-  opts?: { sourceStatus?: string | null; transaction?: Transaction }
+  opts?: {
+    sourceStatus?: string | null;
+    transaction?: Transaction;
+    proofUrl?: string | null;
+    proofName?: string | null;
+  }
 ): Promise<{ changed: boolean; verification: SiteAdditionVerification }> => {
+  const nextProofUrl = opts?.proofUrl !== undefined ? String(opts.proofUrl || '').trim() || null : undefined;
+  const nextProofName = opts?.proofName !== undefined ? String(opts.proofName || '').trim() || null : undefined;
   const run = async (transaction: Transaction) => {
     const existing = (await sequelize.query(
       `SELECT id, stage, description, amount, approved_at, verification,
               submitted_by_user_id, submitted_by_label, submitted_by_role,
-              verified_at, verified_by_user_id, verified_by_label, verify_remarks
+              verified_at, verified_by_user_id, verified_by_label, verify_remarks,
+              proof_url, proof_name
          FROM quotation_site_addition_expenses
         WHERE quotation_id = :quotationId AND stage = :stage
         ORDER BY created_at ASC, id ASC
@@ -251,24 +298,43 @@ export const upsertSiteAdditionStage = async (
       { replacements: { quotationId, stage }, type: 'SELECT' as any, transaction }
     )) as any[];
     const prev = existing.map(mapRow);
-    const prevLines = prev.map((r) => ({ description: r.description, amount: r.amount }));
-    const unchanged = sameLines(prevLines, lines);
+    const prevLines: SiteAdditionLine[] = prev.map((r) => ({
+      description: r.description,
+      amount: r.amount,
+      ...(r.proofUrl ? { proofUrl: r.proofUrl } : {}),
+      ...(r.proofName ? { proofName: r.proofName } : {})
+    }));
+    const normalizedNextLines: SiteAdditionLine[] = lines.map((line, idx) => {
+      const lineProofUrl =
+        String(line.proofUrl ?? line.proof_url ?? '').trim() ||
+        (idx === 0 && nextProofUrl ? nextProofUrl : '');
+      const lineProofName =
+        String(line.proofName ?? line.proof_name ?? '').trim() ||
+        (idx === 0 && nextProofName ? nextProofName : '');
+      return {
+        description: line.description,
+        amount: line.amount,
+        ...(lineProofUrl ? { proofUrl: lineProofUrl } : {}),
+        ...(lineProofName ? { proofName: lineProofName } : {})
+      };
+    });
+    const unchanged = sameLines(prevLines, normalizedNextLines);
 
     if (unchanged && prev.length) {
-      // Same lines: keep the earlier decision (and submitter) untouched.
+      // Same lines and proofs: keep the earlier decision (and submitter) untouched.
       return { changed: false, verification: prev[0].verification };
     }
     await sequelize.query(
       'DELETE FROM quotation_site_addition_expenses WHERE quotation_id = :quotationId AND stage = :stage',
       { replacements: { quotationId, stage }, transaction }
     );
-    for (const line of lines) {
+    for (const line of normalizedNextLines) {
       await sequelize.query(
         `INSERT INTO quotation_site_addition_expenses
            (id, quotation_id, stage, description, amount, approved_at, source_status, created_at,
-            verification, submitted_by_user_id, submitted_by_label, submitted_by_role)
+            verification, submitted_by_user_id, submitted_by_label, submitted_by_role, proof_url, proof_name)
          VALUES (:id, :quotationId, :stage, :description, :amount, NOW(), :sourceStatus, clock_timestamp(),
-                 'pending', :userId, :label, :role)`,
+                 'pending', :userId, :label, :role, :proofUrl, :proofName)`,
         {
           replacements: {
             id: uuidv4(),
@@ -279,7 +345,9 @@ export const upsertSiteAdditionStage = async (
             sourceStatus: opts?.sourceStatus || null,
             userId: actor.userId,
             label: actor.label || null,
-            role: actor.role || null
+            role: actor.role || null,
+            proofUrl: line.proofUrl || null,
+            proofName: line.proofName || null
           },
           transaction
         }

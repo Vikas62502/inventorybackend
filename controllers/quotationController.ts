@@ -57,6 +57,11 @@ import {
 import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
 import { buildSiteAdditionApiFields, loadSiteAdditionFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
 import {
+  buildDealerOfficeOtherExpenseApiFields,
+  loadDealerOfficeOtherExpenseFields,
+  loadDealerOfficeOtherExpenseFieldsMap
+} from '../utils/dealerOfficeOtherExpenses';
+import {
   loadStepOtpVerificationApiFields,
   loadStepOtpVerificationsMap,
   stepOtpVerificationApiFields
@@ -1471,8 +1476,10 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
       acdbPrice: products.acdbPrice,
       dcdb: packageProducts.dcdb ?? products.dcdb,
       dcdbPrice: products.dcdbPrice,
-      earthingWireSize: products.earthingWireSize ?? products.earthing_wire_size ?? null,
-      earthingWireBrand: products.earthingWireBrand ?? products.earthing_wire_brand ?? null,
+      earthingWireSize:
+        String(products.earthingWireSize ?? products.earthing_wire_size ?? '').trim() || 'As per Set',
+      earthingWireBrand:
+        String(products.earthingWireBrand ?? products.earthing_wire_brand ?? '').trim() || 'JMP',
       hybridInverter: products.hybridInverter ?? products.hybrid_inverter,
       batteryCapacity: products.batteryCapacity ?? products.battery_capacity,
       batteryPrice: products.batteryPrice ?? products.battery_price,
@@ -1857,7 +1864,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
     }
 
     const quotationIds = quotations.rows.map((q: any) => String(q.id));
-    const [phaseMap, documentUrlByValue, meterUrlMap, stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId] = await Promise.all([
+    const [phaseMap, documentUrlByValue, meterUrlMap, stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId, dealerOfficeOtherByQuotationId] = await Promise.all([
       fetchPaymentPhasesByQuotationIds(quotationIds),
       includeMedia
         ? prefetchQuotationDocumentSignedUrls(quotations.rows.map((q: any) => (q as any).documents))
@@ -1868,7 +1875,8 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
       ),
       loadStepOtpVerificationsMap(quotationIds),
       loadPiUploadFieldsMap(quotationIds),
-      loadSiteAdditionFieldsMap(quotationIds)
+      loadSiteAdditionFieldsMap(quotationIds),
+      loadDealerOfficeOtherExpenseFieldsMap(quotationIds)
     ]);
 
     const formattedQuotations = await Promise.all(quotations.rows.map(async q => {
@@ -2005,6 +2013,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         // Account Management PI files — always echoed (not media-stripped) so Manage survives refresh.
         ...(piByQuotationId.get(String(q.id)) || piUploadApiFields([])),
         ...(siteAdditionByQuotationId.get(String(q.id)) || buildSiteAdditionApiFields({})),
+        ...(dealerOfficeOtherByQuotationId.get(String(q.id)) || buildDealerOfficeOtherExpenseApiFields(null)),
         ...serializeInstallationReleaseFields(row),
         ...installationPartialApiFields({
           installationStatus: (q as any).installationStatus || 'pending_installer',
@@ -2686,6 +2695,7 @@ export const getQuotationById = async (req: Request, res: Response): Promise<voi
         ...quotationAdminMetadataFields(rowById),
         ...(await loadStepOtpVerificationApiFields(String(quotation.id))),
         ...(await loadSiteAdditionFields(String(quotation.id))),
+        ...(await loadDealerOfficeOtherExpenseFields(String(quotation.id))),
         subtotal: Number(quotation.subtotal || finalPricing.subtotal),
         paidAmount: sumPhasePaidAmounts(phaseRows as PaymentPhaseRecord[]),
         remaining: remainingAmount,
@@ -4981,7 +4991,14 @@ const uploadFileToS3 = async (file: Express.Multer.File, quotationId: string, fi
     throw new Error('AWS_BUCKET_NAME is not configured');
   }
   const ext = path.extname(file.originalname || '');
-  const key = `quotation-documents/${quotationId}/${fieldName}-${Date.now()}${ext}`;
+  const safeBase = path
+    .basename(file.originalname || 'proof', ext)
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .slice(0, 60) || 'proof';
+  const key =
+    fieldName === 'expenseProof'
+      ? `quotations/${quotationId}/expense-proofs/${uuidv4()}-${safeBase}${ext}`
+      : `quotation-documents/${quotationId}/${fieldName}-${Date.now()}${ext}`;
 
   const s3 = getS3Client();
   await s3
@@ -5169,6 +5186,11 @@ const ensureQuotationDocumentUploadFieldIsValid = (
   fieldName: string,
   file: Express.Multer.File
 ): { valid: true } | { valid: false; message: string } => {
+  if (fieldName === 'expenseProof') {
+    return isAllowedStandardImageOrPdfUpload(file)
+      ? { valid: true }
+      : { valid: false, message: standardImageOrPdfValidationMessage(fieldName) };
+  }
   if (!(QUOTATION_DOCUMENT_MEDIA_FIELDS as readonly string[]).includes(fieldName)) {
     return { valid: false, message: 'Invalid document field' };
   }
@@ -5471,6 +5493,7 @@ export const saveFinalConfirmationDocuments = async (req: Request, res: Response
 export const uploadQuotationDocument = async (req: Request, res: Response): Promise<void> => {
   try {
     const role = req.user?.role;
+    const fieldName = typeof req.body?.field === 'string' ? req.body.field.trim() : '';
     const isAccountManager = role === 'account-management' || role === 'hr';
     const isOperationalDocumentsEditor =
       role === 'baldev' ||
@@ -5478,8 +5501,18 @@ export const uploadQuotationDocument = async (req: Request, res: Response): Prom
       role === 'admin' ||
       role === 'super-admin' ||
       role === 'super-admin-manager';
+    const isExpenseProofUploader =
+      fieldName === 'expenseProof' &&
+      Boolean(
+        req.visitor ||
+          role === 'visitor' ||
+          role === 'installer' ||
+          role === 'installation-team' ||
+          role === 'metering' ||
+          req.user
+      );
 
-    if (!req.dealer && !isAccountManager && !isOperationalDocumentsEditor) {
+    if (!req.dealer && !isAccountManager && !isOperationalDocumentsEditor && !isExpenseProofUploader) {
       res.status(401).json({
         success: false,
         error: { code: 'AUTH_003', message: 'User not authenticated' }
@@ -5489,7 +5522,7 @@ export const uploadQuotationDocument = async (req: Request, res: Response): Prom
 
     const { quotationId } = req.params;
     const where: any = { id: quotationId };
-    if (isAccountManager) {
+    if (isAccountManager && fieldName !== 'expenseProof') {
       where.status = 'approved';
     } else if (req.dealer && req.dealer.role !== 'admin') {
       where.dealerId = req.dealer.id;
@@ -5504,7 +5537,6 @@ export const uploadQuotationDocument = async (req: Request, res: Response): Prom
       return;
     }
 
-    const fieldName = typeof req.body?.field === 'string' ? req.body.field.trim() : '';
     const file = req.file as Express.Multer.File | undefined;
 
     if (!fieldName) {
@@ -5569,6 +5601,7 @@ export const uploadQuotationDocument = async (req: Request, res: Response): Prom
         publicUrl: usableUrl,
         public_url: usableUrl,
         fileUrl: usableUrl,
+        location: usableUrl,
         storedValue,
         [urlKey]: usableUrl,
         [publicUrlKey]: usableUrl,

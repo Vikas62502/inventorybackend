@@ -37,6 +37,11 @@ import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags'
 import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
 import { buildSiteAdditionApiFields, loadSiteAdditionFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
 import {
+  buildDealerOfficeOtherExpenseApiFields,
+  loadDealerOfficeOtherExpenseFields,
+  loadDealerOfficeOtherExpenseFieldsMap
+} from '../utils/dealerOfficeOtherExpenses';
+import {
   loadStepOtpVerificationApiFields,
   loadStepOtpVerificationsMap,
   stepOtpVerificationApiFields
@@ -643,10 +648,11 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       )
     );
 
-    const [stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId] = await Promise.all([
+    const [stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId, dealerOfficeOtherByQuotationId] = await Promise.all([
       loadStepOtpVerificationsMap(quotationIds),
       loadPiUploadFieldsMap(quotationIds),
-      loadSiteAdditionFieldsMap(quotationIds)
+      loadSiteAdditionFieldsMap(quotationIds),
+      loadDealerOfficeOtherExpenseFieldsMap(quotationIds)
     ]);
 
     const phaseMap = new Map<string, any[]>();
@@ -813,6 +819,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
             ...stepOtpVerificationApiFields(stepOtpByQuotationId.get(String(q.id))),
             ...(piByQuotationId.get(String(q.id)) || piUploadApiFields([])),
             ...(siteAdditionByQuotationId.get(String(q.id)) || buildSiteAdditionApiFields({})),
+            ...(dealerOfficeOtherByQuotationId.get(String(q.id)) || buildDealerOfficeOtherExpenseApiFields(null)),
             ...amountFields,
             ...adminQuotationPricingNestedFields(amountFields),
             ...loanCashFields,
@@ -2397,6 +2404,7 @@ export const getAdminQuotationById = async (req: Request, res: Response): Promis
         ...quotationAdminMetadataFields(row),
         ...(await loadStepOtpVerificationApiFields(String(quotation.id))),
         ...(await loadSiteAdditionFields(String(quotation.id))),
+        ...(await loadDealerOfficeOtherExpenseFields(String(quotation.id))),
         ...amountFields,
         ...loanCashFields,
         ...serializeSideRemainingApiFields({

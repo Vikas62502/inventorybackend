@@ -150,6 +150,8 @@
 | 138 | High | Accounts PI Upload tab: list echoes + lean `pi-upload-queue` (sent-to-installer ∪ sent-to-outside) | **Done** | §111 / REQUIRED §DD / FE §99 / `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` |
 | 139 | High | Admin Completion details: openable rowDiagramImage + geotagImage (distinct from images[]) | **Done** | §112 / REQUIRED §DE / FE §100 / `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` |
 | 140 | High | HR Assign Leads CSV: parse dealerIds[], resolve dealer_/UUID/users.id/username, Contact No. aliases | **Done** | §113 / REQUIRED §DF / FE §101 / `BACKEND_HR_ASSIGN_LEADS_CSV.ts` |
+| 141 | High | Dealer Office Other expense (`office_inside` check, submit, Accounts verify, quotation GET echo) | **Done** | §114 / REQUIRED §DG / FE §102 / `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` |
+| 142 | Medium | Earthing wire brand (`JMP`) + size (`As per Set`) on quotations: store exact string, echo camel+snake, no JMP→Polycab rewrite | **Done** | §115 / REQUIRED §DH / FE §103 / `BACKEND_EARTHING_WIRE.md` |
 
 **Deploy before QA:**
 
@@ -4133,6 +4135,7 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **Auth:** account-management / Accounts access / admin (`authenticate` + `requireAnyAccess(['admin','accounts'])`). Approve OTP cannot verify this purpose (purpose must match).
 - **Unlock all vs single row:** **SPA only** after the same verify — no extra BE route, no per-row OTP id. FE always sends the sentinel for both toolbar Unlock all and row/Manage single unlock; which rows clear is frontend state.
 - **Idle / Lock profit:** SPA-only (1 min idle or manual lock) — **no** backend lock route.
+- **₹0 vs above ₹0 (Dec 11 2026):** **SPA only.** ₹0 Cost of site / Profit is shown with no OTP; amounts **> ₹0** stay locked until the same `accounts_profit_unlock` verify on `ACCOUNTS-SITE-PROFIT`. Accounts list/detail keep returning numeric Cost of site and Profit, including `0` (never omit, null, or mask `0`). No lock flag and no new route.
 
 ---
 
@@ -4170,3 +4173,27 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **Cap:** upload keeps `active_cap` (SPA sends `activeLimitPerDealer = 1`); remainder stay Unassigned.
 - **Pool:** `PATCH /hr/leads/uploads/:uploadId/dealers` (and aliases, including admin) uses the same resolve and stores canonical ids.
 - **Auth:** HR or admin (`requireAnyAccess(['hr', 'admin'])`).
+
+---
+
+## 114. Dealer Office “Other expense” (**§DG**) — Dec 11 2026
+
+**Status: implemented** — REQUIRED **§DG** (FE notes **§102**) · `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` · `utils/dealerOfficeOtherExpenses.ts` · `controllers/dealerOfficeOtherExpenseController.ts` · `utils/siteAdditionExpenses.ts` · `controllers/siteAdditionExpenseController.ts` · `controllers/quotationController.ts` · `controllers/workflowController.ts` · `routes/dealerRoutes.ts` · `routes/quotationRoutes.ts`
+
+- **Dealer Office check:** `GET /api/dealers/me/dealer-office` returns `200` `{ dealerOffice, officeInside, isDealerOffice, data: { dealerOffice, officeInside, isDealerOffice } }` — `true` only when `subvendors` has `kind = 'office_inside'` for that `dealer_id`, else `false`. Controls only the quotation Add expenses button (no dealer nav tab).
+- **Proof upload:** `POST /api/quotations/:id/documents/upload` accepts `field=expenseProof` (called once per expense row, image or PDF) from any expense-submitting JWT (dealer, visitor, installer, metering, baldev, accounts, admin) and returns a browser-openable presigned/public URL (7d TTL).
+- **Submit:** `POST /api/quotations/:id/dealer-office-other-expenses` (quotation's own dealer + `office_inside` only; non-office → `403 DEALER_OFFICE_ONLY`, other dealer → `403 OTHER_EXPENSE_FORBIDDEN`, empty positive lines → `400 OTHER_EXPENSE_EMPTY`). Every line with `amount > 0` requires its own `http(s)` `proofUrl` (`400 OTHER_EXPENSE_PROOF` if any line is missing one; top-level `proofUrl` is first line only). One row per quotation in `quotation_dealer_office_other_expenses` (`lines_json` holds `{ description, amount, proofUrl, proofName }` per line); if every line's description/amount/proofUrl is unchanged, the Accounts decision is kept, else reset to `pending`. Never writes cost of site, PI, others, or site-addition expenses.
+- **Verify:** `POST /api/quotations/:id/dealer-office-other-expenses/verify` (Accounts or admin; `decision: "approved" | "rejected"`, optional `remarks`; missing row → `404 OTHER_EXPENSE_NOT_FOUND`).
+- **List (optional):** `GET /api/quotations/dealer-office-other-expenses?verification=pending|approved|rejected` (Accounts or admin).
+- **Quotation GET echo:** `dealerOfficeOtherExpenses` (`dealer_office_other_expenses`, echoing per-line `proofUrl`/`proof_url`/`proofName`/`proof_name` inside `lines[]` plus top-level first-line `proofUrl`) and `dealerOfficeOtherExpenseTotal` (`dealer_office_other_expense_total`, approved total only; pending/rejected/missing → `0`) on dealer & admin quotation list/detail.
+- **Site-addition proof:** Visitor, Installation, Metering, and Final confirmation stages (including `extraExpensesJson`) store and echo per-line `proofUrl`/`proof_url`/`proofName`/`proof_name` on each line in `siteAdditionExpenses[stage].lines` (and top-level first-line `proofUrl` on the stage bundle); installation completion also accepts `expenseProof`/`expenseProofUrl` without saving as a completion photo.
+
+---
+
+## 115. Earthing wire brand + size on quotations (**§DH**) — Dec 11 2026
+
+**Status: implemented** — REQUIRED **§DH** (FE notes **§103**) · `BACKEND_EARTHING_WIRE.md` · `controllers/quotationController.ts` · `utils/quotationApiJson.ts` · `utils/emails/buildProposalDocument.ts` · `utils/quotationProductPdfDisplay.ts`
+
+- **Store exact string:** `products.earthingWireBrand` / `earthing_wire_brand` (default `'JMP'` if omitted) and `products.earthingWireSize` / `earthing_wire_size` (default `'As per Set'` if omitted) on quotation create and update. Free-text allowed (no catalog enum check).
+- **No rewrite:** `JMP` stays `JMP` (removed the `JMP → Polycab` rewrite in `utils/emails/buildProposalDocument.ts`); chosen sizes like `4mm` stay as saved.
+- **GET echo:** Both camelCase and snake_case keys echoed on `products` (`earthingWireBrand`, `earthing_wire_brand`, `earthingWireSize`, `earthing_wire_size`).

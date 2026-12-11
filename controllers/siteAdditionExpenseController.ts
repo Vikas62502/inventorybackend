@@ -136,9 +136,15 @@ export const submitSiteAdditionExpenses = async (req: Request, res: Response): P
       return;
     }
     const lines = parseSiteAdditionLines(body.lines);
+    const proofUrlRaw = body.proofUrl ?? body.proof_url;
+    const proofNameRaw = body.proofName ?? body.proof_name;
+    const proofUrl = proofUrlRaw !== undefined ? String(proofUrlRaw || '').trim() || null : undefined;
+    const proofName = proofNameRaw !== undefined ? String(proofNameRaw || '').trim() || null : undefined;
     const actor = await resolveSiteAdditionActor(req);
     const result = await upsertSiteAdditionStage(String(quotation.id), stage, lines, actor, {
-      sourceStatus: 'submitted'
+      sourceStatus: 'submitted',
+      proofUrl,
+      proofName
     });
     const fields = await loadSiteAdditionFields(String(quotation.id));
     const stageApi = fields.siteAdditionExpenses[stage];

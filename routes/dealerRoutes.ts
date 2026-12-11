@@ -23,6 +23,7 @@ import {
   getDealerNotConnectedActions
 } from '../controllers/callingLeadController';
 import { authenticate, authorizeDealer } from '../middleware/authQuotation';
+import { getMyDealerOfficeStatus } from '../controllers/dealerOfficeOtherExpenseController';
 import { validate } from '../middleware/validate';
 import { registerDealerSchema, updateDealerSchema } from '../validations/dealerValidations';
 import {
@@ -149,6 +150,8 @@ router.use(authorizeDealer);
  *               $ref: '#/components/schemas/ErrorResponse'
  */
 router.get('/me', getDealerProfile);
+/** §DG — Dealer Office (office_inside subvendor) check for logged-in dealer. */
+router.get('/me/dealer-office', getMyDealerOfficeStatus);
 
 /**
  * @swagger

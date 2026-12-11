@@ -799,6 +799,11 @@ const ensureSiteAdditionExpensesTable = async (): Promise<void> => {
     `);
     await sequelize.query(`
       ALTER TABLE quotation_site_addition_expenses
+        ADD COLUMN IF NOT EXISTS proof_url TEXT NULL,
+        ADD COLUMN IF NOT EXISTS proof_name TEXT NULL;
+    `);
+    await sequelize.query(`
+      ALTER TABLE quotation_site_addition_expenses
         DROP CONSTRAINT IF EXISTS quotation_site_addition_expenses_stage_check,
         ADD CONSTRAINT quotation_site_addition_expenses_stage_check
           CHECK (stage IN ('dealer','visitor','installation','metering','final_confirmation')),
@@ -928,6 +933,57 @@ const ensureVisitMeterGeotagColumns = async (): Promise<void> => {
   }
 };
 
+/** §DH — Earthing wire brand + size on quotation_products (VARCHAR(100), nullable). */
+const ensureEarthingWireColumns = async (): Promise<void> => {
+  try {
+    await sequelize.query(
+      'ALTER TABLE quotation_products ADD COLUMN IF NOT EXISTS "earthingWireSize" VARCHAR(100) NULL;'
+    );
+    await sequelize.query(
+      'ALTER TABLE quotation_products ADD COLUMN IF NOT EXISTS "earthingWireBrand" VARCHAR(100) NULL;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure quotation_products earthingWireSize/earthingWireBrand columns', { message });
+  }
+};
+
+/** §DG — Dealer Office (office_inside) Other expense per quotation. */
+const ensureDealerOfficeOtherExpensesTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS quotation_dealer_office_other_expenses (
+        quotation_id       VARCHAR(64) PRIMARY KEY,
+        dealer_id          VARCHAR(64) NOT NULL,
+        lines_json         JSONB NOT NULL DEFAULT '[]'::jsonb,
+        total              INTEGER NOT NULL DEFAULT 0,
+        proof_url          TEXT NULL,
+        proof_name         TEXT NULL,
+        verification       VARCHAR(16) NOT NULL DEFAULT 'pending',
+        submitted_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        submitted_by_label TEXT NULL,
+        verified_at        TIMESTAMPTZ NULL,
+        verified_by_label  TEXT NULL,
+        verify_remarks     TEXT NULL
+      );
+    `);
+    await sequelize.query(`
+      ALTER TABLE quotation_dealer_office_other_expenses
+        ADD COLUMN IF NOT EXISTS proof_url TEXT NULL,
+        ADD COLUMN IF NOT EXISTS proof_name TEXT NULL;
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS qdooe_verification_submitted_idx ON quotation_dealer_office_other_expenses (verification, submitted_at DESC);'
+    );
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS qdooe_dealer_idx ON quotation_dealer_office_other_expenses (dealer_id);'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure quotation_dealer_office_other_expenses table', { message });
+  }
+};
+
 /**
  * Resolves after DB auth + lightweight schema fixes. Server should await this before binding the port
  * so the first request never hits a missing-column error.
@@ -955,6 +1011,8 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureApprovalOtpsTable();
     await ensureApprovalOtpVerifiedColumns();
     await ensureSiteAdditionExpensesTable();
+    await ensureDealerOfficeOtherExpensesTable();
+    await ensureEarthingWireColumns();
     await ensureQuotationLeadSourceColumn();
     await ensureConsentEmailSentColumns();
     await ensureFileLoginDealerEditAccessColumn();

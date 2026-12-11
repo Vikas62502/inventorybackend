@@ -44,6 +44,11 @@ import {
   verifySiteAdditionExpenses
 } from '../controllers/siteAdditionExpenseController';
 import {
+  listDealerOfficeOtherExpensesForAccounts,
+  submitDealerOfficeOtherExpenses,
+  verifyDealerOfficeOtherExpenses
+} from '../controllers/dealerOfficeOtherExpenseController';
+import {
   getWorkflowHistory,
   meteringStatusUpdate,
   saveMeteringDetails,
@@ -736,6 +741,9 @@ router.get('/export', authorizeDealerAdminOrVisitor, downloadQuotationsExcel);
  *       401:
  *         description: Unauthorized
  */
+/** §DG — Dealer Office other expenses list for Accounts/Admin (must be before /:quotationId). */
+router.get('/dealer-office-other-expenses', listDealerOfficeOtherExpensesForAccounts);
+
 router.get('/:quotationId', authorizeDealerAdminOrVisitor, getQuotationById);
 /** §93 / §CX — who verified each step OTP (customer timeline). */
 router.get(
@@ -746,6 +754,9 @@ router.get(
 /** §94 / §CY — site-addition expenses: submit (stage owner) → Accounts verify. Role checks live in the controller. */
 router.post('/:quotationId/site-addition-expenses', submitSiteAdditionExpenses);
 router.post('/:quotationId/site-addition-expenses/verify', verifySiteAdditionExpenses);
+/** §102 / §DG — Dealer Office (office_inside) other expenses: submit (dealer) → Accounts verify. */
+router.post('/:quotationId/dealer-office-other-expenses', submitDealerOfficeOtherExpenses);
+router.post('/:quotationId/dealer-office-other-expenses/verify', verifyDealerOfficeOtherExpenses);
 
 /**
  * @swagger
