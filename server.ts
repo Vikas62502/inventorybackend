@@ -7,9 +7,15 @@ import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './config/swagger';
 import logger from './config/logger';
 import { sequelizeBootstrap } from './config/sequelizeBootstrap';
-import { attachRealtimeServer, emitRealtime, realtimeEvents } from './utils/realtime';
+import sequelize from './config/database';
+import { attachRealtimeServer, closeRealtimeServer, emitRealtime, realtimeEvents } from './utils/realtime';
 import { startSheetAutoSyncCron } from './utils/sheetAutoSyncCron';
 import { startSheetWriteBackCron } from './utils/sheetWriteBackCron';
+import { createGracefulShutdown } from './utils/gracefulShutdown';
+import {
+  startMetaLeadWebhookWorker,
+  stopMetaLeadWebhookWorker
+} from './utils/metaLeadAds/webhookLeadWorker';
 import { sendSms } from './utils/otp/sms';
 import {
   ApprovalOtpForbiddenError,
@@ -64,6 +70,8 @@ import installerRoutes from './routes/installerRoutes';
 import baldevRoutes from './routes/baldevRoutes';
 import hrLeadRoutes from './routes/hrLeadRoutes';
 import meteringRoutes from './routes/meteringRoutes';
+import metaWebhookRoutes from './routes/metaWebhookRoutes';
+import metaLeadAdsRoutes from './routes/metaLeadAdsRoutes';
 
 const app: Application = express();
 const PORT = process.env.PORT || 3000;
@@ -101,6 +109,14 @@ app.use(cors({
   },
   credentials: true
 }));
+// Meta Lead Ads webhooks need the exact raw bytes for X-Hub-Signature-256.
+// Mounted before JSON parsing so other routes keep the existing body parsers.
+app.use(
+  '/api/webhooks/meta',
+  express.raw({ type: () => true, limit: '2mb' }),
+  metaWebhookRoutes
+);
+
 // Increase body parser limits to handle larger payloads
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -187,6 +203,7 @@ app.use('/api/dealer-requests', dealerRequestRoutes);
 app.use('/api/installer', installerRoutes);
 app.use('/api/baldev', baldevRoutes);
 app.use('/api/hr', hrLeadRoutes);
+app.use('/api/meta', metaLeadAdsRoutes);
 app.use('/api/metering', meteringRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/categories', categoryRoutes);
@@ -861,12 +878,36 @@ void sequelizeBootstrap.then(() => {
     // HR Social Media: sheet → DB every 10 min; DB → sheet + stale reassign every 2 hours
     startSheetAutoSyncCron();
     startSheetWriteBackCron();
+    // Meta Lead Ads: process persisted leadgen webhook events (PostgreSQL-backed queue)
+    startMetaLeadWebhookWorker();
     // Pay Chrome launch and the Gmail TLS handshake now, not on the first approval email.
     void warmProposalPdfBrowser();
     void warmApprovalMailer();
   });
 });
 
+// docker stop sends SIGKILL after 10s; an event still running at the bound is left
+// in 'processing' and returned to the queue by stale recovery on the next start.
+createGracefulShutdown({
+  timeoutMs: 9_000,
+  log: {
+    info: (message, meta) => logger.info(message, meta),
+    warn: (message, meta) => logger.warn(message, meta),
+    error: (message, meta) => logger.error(message, meta)
+  },
+  steps: [
+    {
+      name: 'meta-webhook-worker',
+      timeoutMs: 6_000,
+      run: async () => {
+        const result = await stopMetaLeadWebhookWorker(5_500);
+        logger.info('Meta leadgen webhook worker stopped', { result });
+      }
+    },
+    { name: 'http-server', timeoutMs: 2_500, run: () => closeRealtimeServer(httpServer) },
+    { name: 'database', timeoutMs: 1_000, run: () => sequelize.close() }
+  ]
+}).register();
 
 
 export default app;

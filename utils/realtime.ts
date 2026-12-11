@@ -104,6 +104,22 @@ export const attachRealtimeServer = (app: any, allowedOrigins: string[]): HttpSe
   return httpServer;
 };
 
+/** Disconnect sockets and stop the HTTP server from accepting connections. Resolves once closed. */
+export const closeRealtimeServer = (httpServer: HttpServer): Promise<void> =>
+  new Promise((resolve) => {
+    const current = io;
+    io = null;
+    if (current) {
+      // socket.io also closes the attached HTTP server.
+      current.close(() => resolve());
+    } else if (httpServer.listening) {
+      httpServer.close(() => resolve());
+    } else {
+      resolve();
+    }
+    httpServer.closeIdleConnections?.();
+  });
+
 export const realtimeEvents = {
   backendMutation: 'backend:mutation',
   dealerDirectoryUpdated: 'dealer:directory-updated',

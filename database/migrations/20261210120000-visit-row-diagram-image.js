@@ -1,4 +1,4 @@
-use strict';
+'use strict';
 
 /** §DE — visits.rowDiagramImage for Admin Completion details. */
 

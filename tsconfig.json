@@ -35,6 +35,7 @@
     "models/**/*.ts",
     "routes/**/*.ts",
     "scripts/**/*.ts",
+    "tests/**/*.ts",
     "types/**/*.d.ts",
     "utils/**/*.ts",
     "validations/**/*.ts"

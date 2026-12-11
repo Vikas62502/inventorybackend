@@ -20,6 +20,8 @@ import CallingActionHistory from './CallingActionHistory';
 import CallingLeadUploadBatch from './CallingLeadUploadBatch';
 import CallingLeadUploadRow from './CallingLeadUploadRow';
 import CallingLeadSheetSource from './CallingLeadSheetSource';
+import MetaWebhookEvent from './MetaWebhookEvent';
+import MetaLeadAd from './MetaLeadAd';
 import QuotationPaymentPhase from './QuotationPaymentPhase';
 import Review from './Review';
 
@@ -133,6 +135,8 @@ export {
   CallingLeadUploadBatch,
   CallingLeadUploadRow,
   CallingLeadSheetSource,
+  MetaWebhookEvent,
+  MetaLeadAd,
   QuotationPaymentPhase,
   Review
 };

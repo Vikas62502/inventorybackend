@@ -13,7 +13,9 @@
     "**/node_modules*",
     "dist",
     "**/*.js",
+    "**/*.test.ts",
     "BACKEND_*.ts",
-    "scripts/**/*.ts"
+    "scripts/**/*.ts",
+    "tests/**"
   ]
 }
