@@ -3,6 +3,13 @@
  * =============================================================================
  * BACKEND — Dealer Office “Other expense”  (Dec 11 2026)
  * =============================================================================
+ * HANDOFF §102 · REQUIRED §DG
+ * Dec 12 2026 (HANDOFF §120 / REQUIRED §DM / FE §108):
+ *   Accounts → Expenses → tab "Vendor expenses" is THIS record
+ *   (dealer-office-other-expenses). It is not the Manage field labeled
+ *   Vendor expense (ledger others) and not Manage Others (accountExpenses).
+ *   Accounts → Expenses → tab "Office expenses" is site-addition only.
+ *
  * §DG — implemented (Dec 11 2026): GET /dealers/me/dealer-office (controls
  * quotation Add expenses button; no dealer nav tab); POST /quotations/:id/documents/upload
  * accepts field=expenseProof (once per row, image/PDF, browser-openable presigned URL, all
@@ -14,14 +21,13 @@
  * with per-line proofUrl/proof_url/proofName + dealerOfficeOtherExpenseTotal (approved only);
  * site-addition stages + installation completion extraExpensesJson store and echo per-line
  * proofUrl/proof_url/proofName (HANDOFF §114).
- * HANDOFF §102 · REQUIRED §DG
  *
  * Product rule
  *   A Dealer Office person (subvendors.kind = office_inside for that dealer_id)
- *   submits Other expense on their own tab. Accounts approves or rejects it.
- *   Only an approved total is ADDED to that file’s profit.
- *   It is not a site-addition expense. It does not change cost of site, PI,
- *   others, file charges, GST, or leaser.
+ *   submits via Quotations Add expenses. Accounts → Expenses → Vendor expenses
+ *   approves or rejects it. Only an approved total is ADDED to that file’s profit.
+ *   It is not a site-addition expense. It does not write cost of site, PI,
+ *   others, accountExpenses, file charges, GST, or leaser.
  *   Normal dealers and Vendor Outside (office_outside) never see this and
  *   never get the amount added to profit.
  *
@@ -30,8 +36,7 @@
  *   POST /quotations/:id/dealer-office-other-expenses
  *   POST /quotations/:id/dealer-office-other-expenses/verify
  *   lib/dealer-office-other-expenses.ts
- *   app/dashboard/other-expense/page.tsx
- *   Accounts tab “Other expense” in app/dashboard/account-management/page.tsx
+ *   Accounts → Expenses → Vendor expenses (default tab)
  * =============================================================================
  */
 

@@ -411,6 +411,7 @@ const ensureSubvendorTables = async (): Promise<void> => {
         pi               NUMERIC(14, 2) NOT NULL DEFAULT 0,
         gst_charges      NUMERIC(14, 2) NOT NULL DEFAULT 0,
         others           NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        account_expenses NUMERIC(14, 2) NOT NULL DEFAULT 0,
         updated_by       VARCHAR(50) NULL,
         created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -419,6 +420,11 @@ const ensureSubvendorTables = async (): Promise<void> => {
     await sequelize.query(
       'CREATE INDEX IF NOT EXISTS subvendor_ledger_vendor_idx ON subvendor_ledger (vendor_id);'
     );
+    // §DM — Manage Others (accountExpenses); distinct from others (Vendor expense).
+    await sequelize.query(`
+      ALTER TABLE subvendor_ledger
+        ADD COLUMN IF NOT EXISTS account_expenses NUMERIC(14, 2) NOT NULL DEFAULT 0;
+    `);
     await sequelize.query(
       'ALTER TABLE subvendors ADD COLUMN IF NOT EXISTS profit_ratio NUMERIC(6, 2) NOT NULL DEFAULT 0;'
     );
@@ -516,6 +522,7 @@ const ensureOfficeOutsideTables = async (): Promise<void> => {
         pi               NUMERIC(14, 2) NOT NULL DEFAULT 0,
         gst_charges      NUMERIC(14, 2) NOT NULL DEFAULT 0,
         others           NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        account_expenses NUMERIC(14, 2) NOT NULL DEFAULT 0,
         updated_by       VARCHAR(50) NULL,
         created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -524,6 +531,11 @@ const ensureOfficeOutsideTables = async (): Promise<void> => {
     await sequelize.query(
       'CREATE INDEX IF NOT EXISTS office_outside_ledger_vendor_idx ON office_outside_ledger (vendor_id);'
     );
+    // §DM — Manage Others on OO ledger (same field family as subvendor_ledger).
+    await sequelize.query(`
+      ALTER TABLE office_outside_ledger
+        ADD COLUMN IF NOT EXISTS account_expenses NUMERIC(14, 2) NOT NULL DEFAULT 0;
+    `);
     await sequelize.query(`
       ALTER TABLE office_outside_records
         ADD COLUMN IF NOT EXISTS installments_json JSONB NOT NULL DEFAULT '[]'::jsonb,

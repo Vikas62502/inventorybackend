@@ -151,6 +151,9 @@
 | 139 | High | Admin Completion details: openable rowDiagramImage + geotagImage (distinct from images[]) | **Done** | §112 / REQUIRED §DE / FE §100 / `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` |
 | 140 | High | Bank fees must save on Submit (persist + GET echo; no localStorage) | **Done** | §116 / REQUIRED §DI / FE §104 / §DI / `BACKEND_BANK_FEES.ts` |
 | 141 | High | Custom calling lead source dropdown (`lead_source` column) | **Done** | §117 / REQUIRED §DJ / FE §105 / §DJ / `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` |
+| 142 | High | Customer Journey complete flow (filters + stage fields) | **Done** | §118 / REQUIRED §DK / FE §106 / §DK / `BACKEND_CUSTOMER_JOURNEY.ts` |
+| 143 | High | Customer Journey approved only + calling history search | **Done** | §119 / REQUIRED §DL / FE §107 / §DL / `BACKEND_CUSTOMER_JOURNEY.ts` |
+| 144 | High | Accounts Vendor expenses / Office expenses tabs + ledger Others | **Done** | §120 / REQUIRED §DM / FE §108 / §DM / `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` · `BACKEND_SITE_ADDITION_EXPENSES.ts` · `BACKEND_SUBVENDORS.ts` |
 | 140 | High | HR Assign Leads CSV: parse dealerIds[], resolve dealer_/UUID/users.id/username, Contact No. aliases | **Done** | §113 / REQUIRED §DF / FE §101 / `BACKEND_HR_ASSIGN_LEADS_CSV.ts` |
 | 141 | High | Dealer Office Other expense (`office_inside` check, submit, Accounts verify, quotation GET echo) | **Done** | §114 / REQUIRED §DG / FE §102 / `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` |
 | 142 | Medium | Earthing wire brand (`JMP`) + size (`As per Set`) on quotations: store exact string, echo camel+snake, no JMP→Polycab rewrite | **Done** | §115 / REQUIRED §DH / FE §103 / `BACKEND_EARTHING_WIRE.md` |
@@ -4225,3 +4228,40 @@ Live bug: Accounts entered bank fees → Submit 200 → refresh showed ₹0. Dat
 - **POST** `/api/dealers/me/calling-queue/custom-leads` (+ aliases) requires `leadSource` / `lead_source` ∈ `social_media` | `reference` | `deepcall` | `whatsapp_ads`. Missing/unknown → `400 VAL_LEAD_SOURCE`.
 - **Keep** `source_type = custom` always (Social Media dropdown must not make the lead a sheet/social queue lead).
 - **Echo** `leadSource` / `lead_source` on create response and GET `/dealers/me/calling-queue/current` + `/next`.
+
+---
+
+## 118. Customer Journey complete flow (**§DK**) — Dec 12 2026
+
+**Status: implemented** — REQUIRED **§DK** (FE notes **§106**) · `BACKEND_CUSTOMER_JOURNEY.ts` · earlier §33 / §35 / §AE / §AG · Dec 12 approved+search → **§119** / **§DL**
+
+Admin Customer Journey merges calling-actions + quotations; stages stay Pending unless API fields match.
+
+- **GET** `/api/admin/calling-actions` and `/api/dealers/me/calling-actions`: `range=daily|weekly|monthly|last_month|all|custom`, `startDate`/`endDate`/`fromDate`/`toDate`, `page`/`limit`, `dealerId`. `daily` = Today; `all` returns `pagination.total`. Top-level + nested `actions` / `pagination`.
+- **Action rows:** `id`, `leadId`, `mobile` (lead join), `name`, `dealerId`, `dealerName`, `action`, ISO `actionAt`, `statusText`, `statusCategory`, `callRemark`, `sourceType`.
+- **Quotations:** persist/echo `callingLeadId`; echo `status`, installation/metering/final-confirmation statuses + timestamps (`baldevApprovedAt` / `completionAt`). Match Journey by `callingLeadId`↔`leadId` else last-10 mobile.
+
+---
+
+## 119. Customer Journey approved only + calling history (**§DL**) — Dec 12 2026
+
+**Status: implemented** — REQUIRED **§DL** (FE notes **§107**) · `BACKEND_CUSTOMER_JOURNEY.ts` · earlier §118 / §DK
+
+- **Quotations:** after approve, GET keeps `status: "approved"` (pending/rejected unchanged). FE lists approved only.
+- **Search:** `GET …/calling-actions?search=<last10>&range=all&limit=200` returns that customer’s actions across months (last-10 digit match on `customerMobile` + lead mobile/alt/normalized). Never ignore `search`; never 400 for a normal mobile search.
+- **Rows:** `mobile`, `leadId`, `name`, real `action`, ISO `actionAt`, `statusText`.
+- **Link:** create from Calling Data stores `calling_lead_id`; GET echoes `callingLeadId` matching action `leadId`.
+- **Approve does not** delete or hide `calling_action_history` for that lead.
+
+---
+
+## 120. Accounts Vendor expenses / Office expenses / Manage Others (**§DM**) — Dec 12 2026
+
+**Status: implemented** — REQUIRED **§DM** (FE notes **§108**) · `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` · `BACKEND_SITE_ADDITION_EXPENSES.ts` · `BACKEND_SUBVENDORS.ts` · `models/SubvendorLedger.ts` · migration `20261212153000-add-account-expenses-to-ledgers.js`
+
+- **Ledger:** `others` = Manage Vendor expense; new `account_expenses` / `accountExpenses` = Manage Others. PATCH/GET keep both; omitted keys unchanged. Aliases: `other_charges`, `account_expenses`.
+- **Expenses → Vendor expenses:** `dealer-office-other-expenses` only (`office_inside`). Approve adds to **profit**; does not write `others`, `accountExpenses`, or site-addition.
+- **Expenses → Office expenses:** site-addition stages `visitor` / `installation` / `metering` / `final_confirmation`. Approve adds to **cost of site** via `siteAdditionTotal`.
+- **Cost of site:** vendor = PI + file + GST + others + approved site-addition + accountExpenses; table = PI + others + approved site-addition + accountExpenses.
+- **Lists:** each tab’s rows stay on their own API/table (no cross-write).
+- **Accept:** Vendor expense ₹500 + Others ₹200 survive refresh; Dealer Office row only on Vendor tab; approved visitor only on Office tab.

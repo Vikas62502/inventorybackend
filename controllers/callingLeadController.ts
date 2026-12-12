@@ -1520,9 +1520,11 @@ const isoActionAtFromHistoryRow = (row: Record<string, unknown> | null | undefin
 
 const mobileFromHistoryRow = (row: any): string => {
   const lead = row?.lead || {};
+  // §DK — always prefer lead join; fall back to denormalized history mobile.
   const raw =
     lead.mobile ||
     lead.mobileNormalized ||
+    lead.mobile_normalized ||
     row.customerMobile ||
     row.customer_mobile ||
     row.mobile ||
@@ -2045,6 +2047,9 @@ const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean 
   }
   if (action && (REPORT_ACTIONS as readonly string[]).includes(action)) {
     (filter as any).action = action;
+  } else if (search) {
+    // §DL — Journey search enrichment also needs `start` (Calling Data chip).
+    (filter as any).action = { [Op.in]: [...REPORT_ACTIONS, 'start'] };
   } else {
     (filter as any).action = { [Op.in]: REPORT_ACTIONS };
   }
@@ -2059,6 +2064,7 @@ const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean 
   if (search) {
     const searchDigits = search.replace(/\D/g, '');
     const last10 = searchDigits.length >= 7 ? searchDigits.slice(-10) : '';
+    const escapedSearch = sequelize.escape(`%${search}%`);
     const orClauses: any[] = [
       { leadId: { [Op.iLike]: `%${search}%` } },
       { customerName: { [Op.iLike]: `%${search}%` } },
@@ -2066,25 +2072,41 @@ const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean 
       { dealerName: { [Op.iLike]: `%${search}%` } },
       { statusReason: { [Op.iLike]: `%${search}%` } },
       { callRemark: { [Op.iLike]: `%${search}%` } },
-      { '$lead.mobile$': { [Op.iLike]: `%${search}%` } },
-      { '$lead.name$': { [Op.iLike]: `%${search}%` } }
+      Sequelize.literal(`EXISTS (
+        SELECT 1 FROM calling_leads AS _cj_lead
+        WHERE _cj_lead.id = "CallingActionHistory"."leadId"
+          AND (
+            _cj_lead.name ILIKE ${escapedSearch}
+            OR _cj_lead.mobile ILIKE ${escapedSearch}
+          )
+      )`)
     ];
-    // Customer Journey: compare last 10 digits (strip non-digits) on denormalized + lead join.
+    // §DL / Customer Journey: last-10 digit match on history + lead (older months, any format).
     if (last10) {
+      const escapedLast10 = sequelize.escape(last10);
+      const escapedLast10Like = sequelize.escape(`%${last10}%`);
       orClauses.push(
-        Sequelize.where(
-          Sequelize.fn(
-            'RIGHT',
-            Sequelize.fn('regexp_replace', Sequelize.col('customerMobile'), '\\D', '', 'g'),
-            10
-          ),
-          last10
-        )
+        Sequelize.literal(`(
+          RIGHT(regexp_replace(COALESCE("CallingActionHistory"."customerMobile", ''), '[^0-9]', '', 'g'), 10)
+            = ${escapedLast10}
+          OR EXISTS (
+            SELECT 1 FROM calling_leads AS _cj_mob
+            WHERE _cj_mob.id = "CallingActionHistory"."leadId"
+              AND (
+                RIGHT(regexp_replace(COALESCE(_cj_mob.mobile, ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
+                OR RIGHT(regexp_replace(COALESCE(_cj_mob."altMobile", ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
+                OR COALESCE(_cj_mob."mobileNormalized", '') LIKE ${escapedLast10Like}
+                OR COALESCE(_cj_mob."mobileNormalized", '') = ${escapedLast10}
+              )
+          )
+        )`)
       );
-      orClauses.push({ '$lead.mobileNormalized$': last10 });
-      orClauses.push({ '$lead.mobileNormalized$': { [Op.iLike]: `%${last10}%` } });
     }
-    (filter as any)[Op.or] = orClauses;
+    const existingAnd = (filter as any)[Op.and];
+    (filter as any)[Op.and] = [
+      ...(Array.isArray(existingAnd) ? existingAnd : existingAnd ? [existingAnd] : []),
+      { [Op.or]: orClauses }
+    ];
   }
   return filter;
 };
@@ -2445,7 +2467,8 @@ const buildCallingActionsResponse = async (req: Request) => {
       limit,
       total: mergedTotal,
       totalPages: Math.max(1, Math.ceil(mergedTotal / limit) || 1),
-      hasNext: page < Math.ceil(total / limit),
+      // §DK — paginate against merged total (history + approved synthetics)
+      hasNext: page < Math.ceil(mergedTotal / limit),
       hasPrev: page > 1
     }
   };
@@ -4189,16 +4212,37 @@ const getPaginationFromQuery = (req: Request, defaultLimit = 20, maxLimit = 100)
 const buildActionSearchWhere = (searchRaw: unknown) => {
   const search = String(searchRaw || '').trim();
   if (!search) return null;
-  return {
-    [Op.or]: [
-      { customerName: { [Op.iLike]: `%${search}%` } },
-      { customerMobile: { [Op.iLike]: `%${search}%` } },
-      { customerAddress: { [Op.iLike]: `%${search}%` } },
-      { statusLabel: { [Op.iLike]: `%${search}%` } },
-      { statusReason: { [Op.iLike]: `%${search}%` } },
-      { callRemark: { [Op.iLike]: `%${search}%` } }
-    ]
-  };
+  const searchDigits = search.replace(/\D/g, '');
+  const last10 = searchDigits.length >= 7 ? searchDigits.slice(-10) : '';
+  const orClauses: any[] = [
+    { customerName: { [Op.iLike]: `%${search}%` } },
+    { customerMobile: { [Op.iLike]: `%${search}%` } },
+    { customerAddress: { [Op.iLike]: `%${search}%` } },
+    { statusLabel: { [Op.iLike]: `%${search}%` } },
+    { statusReason: { [Op.iLike]: `%${search}%` } },
+    { callRemark: { [Op.iLike]: `%${search}%` } },
+    { leadId: { [Op.iLike]: `%${search}%` } }
+  ];
+  if (last10) {
+    const escapedLast10 = sequelize.escape(last10);
+    const escapedLast10Like = sequelize.escape(`%${last10}%`);
+    orClauses.push(
+      Sequelize.literal(`(
+        RIGHT(regexp_replace(COALESCE("CallingActionHistory"."customerMobile", ''), '[^0-9]', '', 'g'), 10)
+          = ${escapedLast10}
+        OR EXISTS (
+          SELECT 1 FROM calling_leads AS _cj_mob
+          WHERE _cj_mob.id = "CallingActionHistory"."leadId"
+            AND (
+              RIGHT(regexp_replace(COALESCE(_cj_mob.mobile, ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
+              OR RIGHT(regexp_replace(COALESCE(_cj_mob."altMobile", ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
+              OR COALESCE(_cj_mob."mobileNormalized", '') LIKE ${escapedLast10Like}
+            )
+        )
+      )`)
+    );
+  }
+  return { [Op.or]: orClauses };
 };
 
 const buildPagination = (page: number, limit: number, total: number) => ({
@@ -4312,7 +4356,14 @@ export const getDealerCallingActions = async (req: Request, res: Response): Prom
     }
     const data = await buildCallingActionsResponse(scopedReq);
     applyNoCacheHeaders(res);
-    res.json({ success: true, data });
+    // §DK — top-level actions/pagination for Customer Journey extractors
+    res.json({
+      success: true,
+      data,
+      actions: data.actions,
+      callingActions: data.callingActions,
+      pagination: data.pagination
+    });
   } catch (error) {
     logError('Get dealer calling actions error', error, { dealerId: req.dealer?.id });
     res.status(500).json({
@@ -6600,9 +6651,14 @@ export const getHrLeadUploadBatchRows = async (req: Request, res: Response): Pro
 export const getAdminCallingActions = async (req: Request, res: Response): Promise<void> => {
   try {
     const data = await buildCallingActionsResponse(req);
+    applyNoCacheHeaders(res);
+    // §DK — top-level actions/pagination for Customer Journey extractors
     res.json({
       success: true,
-      data
+      data,
+      actions: data.actions,
+      callingActions: data.callingActions,
+      pagination: data.pagination
     });
   } catch (error) {
     logError('Get admin calling actions error', error, { userId: req.user?.id });

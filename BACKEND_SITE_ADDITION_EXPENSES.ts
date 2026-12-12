@@ -4,19 +4,24 @@
  * BACKEND — Accounts Expenses / cost of site addition  (Dec 5 2026)
  * =============================================================================
  * HANDOFF §88 · REQUIRED §CS · installer multipart §6.4.C.3 · siteCost §30
+ * Dec 12 2026 (HANDOFF §120 / REQUIRED §DM / FE §108):
+ *   These rows are Accounts → Expenses → tab "Office expenses".
+ *   They are not the Vendor expenses tab and not ledger accountExpenses
+ *   (Manage label "Others").
  *
  * Product rule
- *   Extra expenses entered at Installation / Metering / Final confirmation
- *   become Accounts → Expenses → "Cost of site addition" **only after that
- *   stage is approved**. Amount adds on top of PI + others (do NOT fold into
- *   ledger `others` / overwrite `siteCost`).
+ *   Extra expenses entered at Visitor / Installation / Metering / Final confirmation
+ *   become Accounts → Expenses → Office expenses **only after that
+ *   stage is approved**. Amount adds on top of PI + others + accountExpenses
+ *   (do NOT fold into ledger `others` / `accountExpenses` / overwrite `siteCost`,
+ *   and do NOT mix with dealer-office-other-expenses).
  *
  * Frontend (shipped)
  *   lib/site-addition-expenses.ts — durable map until GET echoes
  *   Installer / Admin installation upload → FormData extraExpensesJson
  *   Metering Details + Final confirmation UI → same shape, stage-scoped
- *   Accounts → Expenses tab + Manage "Cost of site addition"
- *   Cost of site display = PI + others + siteAdditionTotal
+ *   Accounts → Expenses → Office expenses + Manage cost of site
+ *   Cost of site display = PI + others + siteAdditionTotal + accountExpenses
  *
  * =============================================================================
  * MUST

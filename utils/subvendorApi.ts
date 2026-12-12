@@ -172,6 +172,8 @@ export const publicLedger = (row: RowLike) => {
   const costOfSite = roundInr(row.costOfSite ?? row.cost_of_site);
   const fileCharges = roundInr(row.fileCharges ?? row.file_charges);
   const gstCharges = roundInr(row.gstCharges ?? row.gst_charges);
+  const others = roundInr(row.others);
+  const accountExpenses = roundInr(row.accountExpenses ?? row.account_expenses);
   const updatedAt = row.updatedAt || row.updated_at;
   return {
     quotationId,
@@ -191,18 +193,26 @@ export const publicLedger = (row: RowLike) => {
     pi: roundInr(row.pi),
     gstCharges,
     gst_charges: gstCharges,
-    others: roundInr(row.others),
+    others,
+    /** §DM — Manage Vendor expense (alias other_charges). */
+    otherCharges: others,
+    other_charges: others,
+    /** §DM — Manage Others (never fold into others / site-addition / dealer-office-other). */
+    accountExpenses,
+    account_expenses: accountExpenses,
     updatedAt,
     updated_at: updatedAt
   };
 };
 
-const LEDGER_SNAKE_ALIASES: Partial<Record<SubvendorLedgerAmountField, string>> = {
+const LEDGER_SNAKE_ALIASES: Partial<Record<SubvendorLedgerAmountField, string | string[]>> = {
   loanAmount: 'loan_amount',
   receivedAmount: 'received_amount',
   costOfSite: 'cost_of_site',
   fileCharges: 'file_charges',
-  gstCharges: 'gst_charges'
+  gstCharges: 'gst_charges',
+  others: ['other_charges', 'otherCharges'],
+  accountExpenses: ['account_expenses']
 };
 
 /** Only keys present in the body — missing keys must not reset existing columns. */
@@ -212,10 +222,18 @@ export const parseLedgerAmountPatch = (
   const patch: Partial<Record<SubvendorLedgerAmountField, number>> = {};
   if (!body) return patch;
   for (const field of SUBVENDOR_LEDGER_AMOUNT_FIELDS) {
-    const snake = LEDGER_SNAKE_ALIASES[field];
-    const raw = body[field] !== undefined ? body[field] : snake ? body[snake] : undefined;
-    if (raw === undefined || raw === null) continue;
-    patch[field] = roundInr(raw);
+    if (body[field] !== undefined && body[field] !== null) {
+      patch[field] = roundInr(body[field]);
+      continue;
+    }
+    const aliases = LEDGER_SNAKE_ALIASES[field];
+    if (!aliases) continue;
+    const list = Array.isArray(aliases) ? aliases : [aliases];
+    for (const key of list) {
+      if (body[key] === undefined || body[key] === null) continue;
+      patch[field] = roundInr(body[key]);
+      break;
+    }
   }
   return patch;
 };

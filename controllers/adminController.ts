@@ -33,6 +33,7 @@ import {
   quotationProposalDateApiFields
 } from '../utils/quotationApiJson';
 import { quotationCallingLeadApiFields } from '../utils/quotationAdditionalCreate';
+import { customerJourneyWorkflowApiFields } from '../utils/customerJourneyApi';
 import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
 import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
 import { buildSiteAdditionApiFields, loadSiteAdditionFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
@@ -413,7 +414,34 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
 
     const where: any = {};
 
-    if (status && scope !== 'installer_queue') where.status = status;
+    const statusNorm = String(status || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    const includePendingRaw = String(
+      req.query.includePending ?? req.query.include_pending ?? ''
+    )
+      .trim()
+      .toLowerCase();
+    const includePending =
+      includePendingRaw === 'true' ||
+      includePendingRaw === '1' ||
+      includePendingRaw === 'yes' ||
+      includePendingRaw === 'all';
+    /** Admin Quotations “All”: approved/completed OR file-login pending (not unapproved Pending). */
+    const approvedOrPendingLogin =
+      statusNorm === 'approved_or_pending_login' ||
+      statusNorm === 'approved_and_pending_login' ||
+      statusNorm === 'approved_pending_login';
+
+    const isFullQuotationAdmin =
+      Boolean(isQuotationAdmin) ||
+      Boolean(isInventoryAdmin) ||
+      canAccessSection(accessUser, 'admin');
+
+    if (status && scope !== 'installer_queue' && !approvedOrPendingLogin) {
+      where.status = status;
+    }
     if (dealerId) where.dealerId = dealerId;
     if (installationStatusQuery) {
       const statuses = installationStatusQuery
@@ -436,6 +464,30 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       'mco'
     ];
     const baldevStates = ['installer_approved', 'pending_baldev', 'baldev_approved', 'completed'];
+
+    // View-only Quotations (e.g. Baldev / admin_quotations without Admin): do not return
+    // unapproved Pending rows. Full Admin keeps the Pending approve queue unless they ask
+    // for approved_or_pending_login.
+    const applyApprovedOrPendingLogin =
+      approvedOrPendingLogin ||
+      (!status &&
+        !operationalView &&
+        scope !== 'installer_queue' &&
+        !wantsReleasedInstallerList &&
+        !includePending &&
+        !isFullQuotationAdmin);
+    if (applyApprovedOrPendingLogin) {
+      where[Op.and] = [
+        ...(where[Op.and] || []),
+        {
+          [Op.or]: [
+            { status: { [Op.in]: ['approved', 'completed'] } },
+            { fileLoginStatus: 'pending_for_login' }
+          ]
+        }
+      ];
+    }
+
     if (operationalView === 'installer' || (wantsReleasedInstallerList && scope !== 'installer_queue')) {
       where.status = 'approved';
       where[Op.and] = [
@@ -864,6 +916,14 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
               meterInstallationPendingAt: (q as any).meterInstallationPendingAt,
               meteringWccAfterDiscom: (q as any).meteringWccAfterDiscom,
               meteringWccAfterDiscomAt: (q as any).meteringWccAfterDiscomAt
+            }),
+            ...customerJourneyWorkflowApiFields({
+              status: q.status,
+              installationStatus: (q as any).installationStatus || 'pending_installer',
+              meteringStatus: (q as any).meteringStatus,
+              completionAt: (q as any).completionAt,
+              statusApprovedAt: (q as any).statusApprovedAt,
+              approvedAt: (q as any).approvedAt
             }),
             ...paymentExcelJourneyApiFields({
               ...(typeof (q as any).get === 'function'

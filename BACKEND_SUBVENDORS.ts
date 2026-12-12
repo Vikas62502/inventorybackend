@@ -41,11 +41,13 @@
  *     remaining       NUMERIC(14,2) DEFAULT 0, proposal        NUMERIC(14,2) DEFAULT 0,
  *     cost_of_site    NUMERIC(14,2) DEFAULT 0, file_charges    NUMERIC(14,2) DEFAULT 0,
  *     pi              NUMERIC(14,2) DEFAULT 0, gst_charges     NUMERIC(14,2) DEFAULT 0,
- *     others          NUMERIC(14,2) DEFAULT 0,
+ *     others          NUMERIC(14,2) DEFAULT 0,   -- Manage "Vendor expense" (§DM)
+ *     account_expenses NUMERIC(14,2) DEFAULT 0,  -- Manage "Others" (§DM; not dealer-office-other)
  *     updated_by      VARCHAR(50),
  *     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  *     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
  *   );
+ *   -- §DM migration 20261212153000-add-account-expenses-to-ledgers.js (+ bootstrap ALTER)
  *
  *   §BE (migration 20260929120000-add-profit-ratio-to-subvendors.js):
  *   ALTER TABLE subvendors ADD COLUMN IF NOT EXISTS profit_ratio NUMERIC(6, 2) NOT NULL DEFAULT 0;
@@ -92,15 +94,17 @@
  *
  *   PATCH  /subvendors/ledger/:quotationId
  *          body: any subset of { loanAmount, receivedAmount, remaining, proposal, costOfSite,
- *                                fileCharges, pi, gstCharges, others, vendorId? }
+ *                                fileCharges, pi, gstCharges, others, accountExpenses, vendorId? }
  *          Partial upsert by quotation_id. Missing / null keys are NOT written, so existing
  *          columns are never reset. Amounts rounded to whole INR (negatives → 0).
+ *          others = Manage Vendor expense; accountExpenses = Manage Others (§DM).
+ *          Do not merge them with dealer-office-other or site-addition totals.
  *          vendor_id = explicit valid vendorId, else the office_inside subvendor whose
  *          dealer_id = quotation.dealerId.
  *          → { success: true, data: { item: Ledger } }
  *
  *   snake_case input aliases accepted: dealer_id, contact_name, loan_amount, received_amount,
- *   cost_of_site, file_charges, gst_charges, vendor_id.
+ *   cost_of_site, file_charges, gst_charges, other_charges, account_expenses, vendor_id.
  *
  * -----------------------------------------------------------------------------
  * 3) Validation + error codes  → { success: false, error: { code, message } }
@@ -151,7 +155,9 @@ type Ledger = {
   fileCharges: number; file_charges: number;
   pi: number;
   gstCharges: number; gst_charges: number;
-  others: number;
+  others: number; // Manage Vendor expense (§DM)
+  otherCharges: number; other_charges: number; // aliases of others
+  accountExpenses: number; account_expenses: number; // Manage Others (§DM)
   updatedAt: string; updated_at: string;
   // GET /subvendors/ledger only:
   dealerId: string | null; dealer_id: string | null;
@@ -167,6 +173,8 @@ type Ledger = {
  *   1. Add office inside (pick dealer) → 201, name prefilled; same dealer again → 409 SUBVENDOR_DUP.
  *   2. Add office outside without name → 400 VAL_NAME.
  *   3. Ledger: PATCH { loanAmount: 1000.6 } → 1001; then PATCH { fileCharges: 250 } → loan still 1001.
+ *   3b. §DM: PATCH { others: 500, accountExpenses: 200 } → both echo on GET; refresh keeps both.
+ *       PATCH { accountExpenses: 300 } → others still 500.
  *   4. Delete vendor → ledger rows still in GET, vendorId null.
  *   5. Dealer / visitor / account-management (no admin access) → 403.
  *   6. §BE: POST { profitRatio: 12.345 } → 12.35; PATCH { notes } → still 12.35; PATCH { profitRatio: "" } → 0.

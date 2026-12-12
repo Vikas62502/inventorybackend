@@ -3275,6 +3275,33 @@ Persist `quotations.bank_fees` on installment Submit (`PUT|PATCH /quotations/:id
 
 Add `calling_leads.lead_source` (do not reuse `source_type`). `POST /api/dealers/me/calling-queue/custom-leads` (+ aliases) requires `leadSource` ∈ `social_media` | `reference` | `deepcall` | `whatsapp_ads` (missing/unknown → 400). Keep `source_type = custom`. Echo `leadSource` / `lead_source` on create and GET current/next.
 
+## §DK — Customer Journey complete flow — Dec 12 2026
+
+**Status: implemented** — HANDOFF **§118** · `BACKEND_CUSTOMER_JOURNEY.ts` · FE **§106** · earlier §AE / §AG · Dec 12 approved+search → **§DL**
+
+`GET /admin/calling-actions` + `GET /dealers/me/calling-actions` honour range (daily=Today, all=paginated `pagination.total`), dates, page/limit, dealerId; every row has leadId/mobile/actionAt/sourceType. Quotations persist/echo `callingLeadId` and workflow statuses/timestamps (installation, metering, final confirmation incl. `baldevApprovedAt`). SPA matches `callingLeadId`→`leadId` else last-10 mobile; does not invent completed stages.
+
+## §DL — Customer Journey approved only + calling history — Dec 12 2026
+
+**Status: implemented** — HANDOFF **§119** · `BACKEND_CUSTOMER_JOURNEY.ts` · FE **§107**
+
+Quotation GET keeps `status: "approved"` after approval. `GET …/calling-actions?search=<last10>&range=all&limit=200` returns that customer’s calls (older months; last-10 digit match; include `start` when searching). Action rows have mobile/leadId/name/action/actionAt/statusText. Persist/echo `callingLeadId`. Approving a quotation must not delete calling-action history. FE lists approved quotations only; Calling stages stay Pending until a matching action exists.
+
+## §DM — Accounts Vendor expense, Others, and two Expenses tabs — Dec 12 2026
+
+**Status: implemented** — HANDOFF **§120** · `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` · `BACKEND_SITE_ADDITION_EXPENSES.ts` · `BACKEND_SUBVENDORS.ts` · FE **§108**
+
+Four amounts stay separate (label renames do not merge streams):
+
+| Stream | API / storage | Accounts UI |
+|--------|---------------|-------------|
+| Ledger `others` / `other_charges` | `subvendor_ledger.others` (+ OO ledger) | Manage **Vendor expense** |
+| Ledger `accountExpenses` / `account_expenses` | `subvendor_ledger.account_expenses` (new column) | Manage **Others** (last amount; survives refresh) |
+| `dealer-office-other-expenses` | `quotation_dealer_office_other_expenses` (`office_inside` only) | Expenses → **Vendor expenses** (default tab); approve → **profit** only |
+| site-addition (`visitor` / `installation` / `metering` / `final_confirmation`) | `quotation_site_addition_expenses` | Expenses → **Office expenses**; approve → **cost of site** |
+
+Cost of site vendor = PI + file + GST + `others` + approved office site-addition + `accountExpenses`. Table cost of site = PI + `others` + approved office site-addition + `accountExpenses`. Dealer-office approve must not write `others`, `accountExpenses`, or site-addition. Each Expenses tab list returns only its own rows.
+
 ---
 
 ## File index (May–June 2026 handoff)
@@ -3295,6 +3322,7 @@ Add `calling_leads.lead_source` (do not reuse `source_type`). `POST /api/dealers
 | `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` | File login unlock OTP (§CL / FE §81 / §CI) |
 | `BACKEND_DEALER_FILE_LOGIN.ts` | File login lock + unlock OTP pointer (§CL) |
 | `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` | Dealer custom calling lead + lead_source (§DJ / FE §105; earlier §CM / §CJ) |
+| `BACKEND_CUSTOMER_JOURNEY.ts` | Customer Journey (§DK / §DL / FE §106–§107; earlier §AE / §AG) |
 | `BACKEND_CALLING_REPORTS_APPROVED.ts` | Calling Reports approved QT rows (§CN / FE §83 / §CK) |
 | `BACKEND_QUOTATION_AD_SOURCE.ts` | Quotation Ad Source (§CO / FE §84 / §CL) |
 | `BACKEND_ACDB_DCDB_CATALOG.ts` | ACDB/DCDB Havells aliases (§CP / FE §85 / §CN) |
@@ -3308,12 +3336,13 @@ Add `calling_leads.lead_source` (do not reuse `source_type`). `POST /api/dealers
 | `BACKEND_INSTALLATION_SUBMIT_OTP.ts` | Installation submit OTP + assignees (§CV / FE §92 / §CW) |
 | `BACKEND_STEP_OTP_TIMELINE.ts` | Step OTP timeline rows (§CW / FE §93 / §CX) |
 | `BACKEND_ACCOUNT_PI_UPLOAD.md` | Account PI upload echo + permissions (§CX) |
-| `BACKEND_SITE_ADDITION_EXPENSES.ts` | Site-addition expenses, 5 stages + Accounts verify (§CY / FE §94) |
+| `BACKEND_SITE_ADDITION_EXPENSES.ts` | Site-addition / Office expenses tab (§DM / FE §108; earlier §CY / FE §94) |
 | `BACKEND_SUBVENDOR_LEASER.ts` | Vendor leaser Debit/Credit entry_type (§CZ / FE §95) |
 | `BACKEND_OFFICE_OUTSIDE.ts` | Office Outside OO-XXXXXXXX (§DA) + Accounts PI upload (§DB / FE §97) |
 | `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` | Accounts PI Upload tab lean queue (§DD / FE §99) |
 | `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` | Visit completion media openability (§DE / FE §100) |
 | `BACKEND_HR_ASSIGN_LEADS_CSV.ts` | HR Assign Leads CSV + dealer pool resolve (§DF / FE §101) |
-| `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` | Dealer Office Other expense (§DG / FE §102) |
+| `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` | Dealer Office / Vendor expenses tab (§DM / FE §108; earlier §DG / FE §102) |
+| `BACKEND_SUBVENDORS.ts` | Subvendor ledger + `accountExpenses` (§DM / FE §108; earlier §BD) |
 | `BACKEND_EARTHING_WIRE.md` | Earthing wire brand + size on quotations (§DH / FE §103) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

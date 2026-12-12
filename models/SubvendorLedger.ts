@@ -10,7 +10,9 @@ export const SUBVENDOR_LEDGER_AMOUNT_FIELDS = [
   'fileCharges',
   'pi',
   'gstCharges',
-  'others'
+  'others',
+  /** §DM — Manage "Others"; distinct from `others` (Manage "Vendor expense"). */
+  'accountExpenses'
 ] as const;
 
 export type SubvendorLedgerAmountField = (typeof SUBVENDOR_LEDGER_AMOUNT_FIELDS)[number];
@@ -45,6 +47,7 @@ class SubvendorLedger
   public pi!: number;
   public gstCharges!: number;
   public others!: number;
+  public accountExpenses!: number;
   public updatedBy!: string | null;
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
@@ -76,6 +79,7 @@ SubvendorLedger.init(
     pi: amountColumn(),
     gstCharges: amountColumn('gst_charges'),
     others: amountColumn(),
+    accountExpenses: amountColumn('account_expenses'),
     updatedBy: { type: DataTypes.STRING(50), allowNull: true, field: 'updated_by' }
   },
   {

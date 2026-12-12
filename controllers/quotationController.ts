@@ -110,6 +110,7 @@ import {
   resolveMeterStoredRef
 } from '../utils/meteringMediaApi';
 import { meteringWorkflowApiFields } from '../utils/meteringWorkflowApi';
+import { customerJourneyWorkflowApiFields } from '../utils/customerJourneyApi';
 import { paymentExcelJourneyApiFields } from '../utils/paymentExcelJourneyStatus';
 import { installationPartialApiFields } from '../utils/installationPartialApi';
 import { omitInstallationFieldsFromPaymentPatch } from '../utils/paymentInstallationGuard';
@@ -2057,6 +2058,14 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
           meteringWccAfterDiscom: (q as any).meteringWccAfterDiscom,
           meteringWccAfterDiscomAt: (q as any).meteringWccAfterDiscomAt
         }),
+        ...customerJourneyWorkflowApiFields({
+          status: q.status,
+          installationStatus: (q as any).installationStatus || 'pending_installer',
+          meteringStatus: (q as any).meteringStatus,
+          completionAt: (q as any).completionAt,
+          statusApprovedAt: (q as any).statusApprovedAt,
+          approvedAt: (q as any).approvedAt
+        }),
         ...paymentExcelJourneyApiFields({
           ...row,
           installationStatus: (q as any).installationStatus || 'pending_installer',
@@ -2653,6 +2662,14 @@ export const getQuotationById = async (req: Request, res: Response): Promise<voi
           meterInstallationPendingAt: quotationAny.meterInstallationPendingAt,
           meteringWccAfterDiscom: quotationAny.meteringWccAfterDiscom,
           meteringWccAfterDiscomAt: quotationAny.meteringWccAfterDiscomAt
+        }),
+        ...customerJourneyWorkflowApiFields({
+          status: quotation.status,
+          installationStatus: quotationAny.installationStatus || 'pending_installer',
+          meteringStatus: (quotationAny as any).meteringStatus,
+          completionAt: quotationAny.completionAt,
+          statusApprovedAt: quotationAny.statusApprovedAt,
+          approvedAt: quotationAny.approvedAt
         }),
         ...paymentExcelJourneyApiFields({
           ...rowById,

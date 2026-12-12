@@ -41,12 +41,19 @@ export const officeOutsideGstCharges = (proposal: unknown, pi: unknown): number 
   return roundInr((roundInr(proposal) - piAmt) * OFFICE_OUTSIDE_GST_RATE);
 };
 
+/** §DM — vendor cost of site includes Manage Others (`accountExpenses`); not dealer-office-other. */
 export const officeOutsideCostOfSite = (
   pi: unknown,
   fileCharges: unknown,
   gstCharges: unknown,
-  others: unknown
-): number => roundInr(pi) + roundInr(fileCharges) + roundInr(gstCharges) + roundInr(others);
+  others: unknown,
+  accountExpenses: unknown = 0
+): number =>
+  roundInr(pi) +
+  roundInr(fileCharges) +
+  roundInr(gstCharges) +
+  roundInr(others) +
+  roundInr(accountExpenses);
 
 export const officeOutsideVendorProfit = (subtotal: unknown, costOfSite: unknown): number => {
   const n = roundInr(subtotal) - roundInr(costOfSite);
@@ -580,8 +587,9 @@ export const publicOfficeOutsideLedger = (row: RowLike) => {
   const proposal = roundInr(row.proposal);
   const fileCharges = roundInr(row.fileCharges ?? row.file_charges);
   const others = roundInr(row.others);
+  const accountExpenses = roundInr(row.accountExpenses ?? row.account_expenses);
   const gstCharges = officeOutsideGstCharges(proposal, pi);
-  const costOfSite = officeOutsideCostOfSite(pi, fileCharges, gstCharges, others);
+  const costOfSite = officeOutsideCostOfSite(pi, fileCharges, gstCharges, others, accountExpenses);
   const remaining = roundInr(row.remaining);
   const profit = officeOutsideVendorProfit(subtotal, costOfSite);
   const updatedAt = row.updatedAt || row.updated_at;
@@ -610,6 +618,10 @@ export const publicOfficeOutsideLedger = (row: RowLike) => {
     gstCharges,
     gst_charges: gstCharges,
     others,
+    otherCharges: others,
+    other_charges: others,
+    accountExpenses,
+    account_expenses: accountExpenses,
     profit,
     vendorProfit: profit,
     vendor_profit: profit,
@@ -692,6 +704,7 @@ export const applyOfficeOutsideLedgerAmounts = (
     fileCharges: roundInr(existing.fileCharges ?? existing.file_charges),
     pi: roundInr(existing.pi),
     others: roundInr(existing.others),
+    accountExpenses: roundInr(existing.accountExpenses ?? existing.account_expenses),
     ...patch
   };
   const gstCharges = officeOutsideGstCharges(merged.proposal, merged.pi);
@@ -699,7 +712,8 @@ export const applyOfficeOutsideLedgerAmounts = (
     merged.pi,
     merged.fileCharges,
     gstCharges,
-    merged.others
+    merged.others,
+    merged.accountExpenses
   );
   return { ...merged, gstCharges, costOfSite };
 };

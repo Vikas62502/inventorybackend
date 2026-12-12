@@ -34,6 +34,7 @@ class OfficeOutsideLedger
   public pi!: number;
   public gstCharges!: number;
   public others!: number;
+  public accountExpenses!: number;
   public updatedBy!: string | null;
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
@@ -67,6 +68,7 @@ OfficeOutsideLedger.init(
     pi: amountColumn(),
     gstCharges: amountColumn('gst_charges'),
     others: amountColumn(),
+    accountExpenses: amountColumn('account_expenses'),
     updatedBy: { type: DataTypes.STRING(50), allowNull: true, field: 'updated_by' }
   },
   {
