@@ -2916,7 +2916,7 @@ Echo `proposal` on PATCH, GET list (`status=approved`), and GET detail.
 
 ## §CE — Bank fees (loan / cash+loan; DB not localStorage) — Oct 30 2026
 
-**Status: implemented** — HANDOFF **§86** (FE notes §70 / their §BX) · `BACKEND_BANK_FEES.ts`
+**Status: implemented** — HANDOFF **§86** (FE notes §70 / their §BX) · `BACKEND_BANK_FEES.ts` · Dec 12 Submit must stick → **§DI** / HANDOFF **§116**
 
 No new HTTP path. Columns: `quotations.bank_fees`, `office_outside_records.bank_fees`.
 
@@ -3101,9 +3101,9 @@ Dealer Calling Data can create a walk-in / manual lead and call it immediately.
 
 ### Must
 
-1. `POST /api/dealers/me/calling-queue/custom-leads` — body `name`, `mobile` required; optional `kNumber`, `city`, `state`, `address`, `customerNote`.
+1. `POST /api/dealers/me/calling-queue/custom-leads` — body `name`, `mobile` required; optional `kNumber`, `city`, `state`, `address`, `customerNote`; **§DJ** requires `leadSource`.
 2. Assign to JWT dealer; `source_type = custom` (not social).
-3. Echo lead on GET calling-queue current/next.
+3. Echo lead on GET calling-queue current/next (incl. `leadSource`).
 4. Aliases: `/calling-leads/custom`, `/leads/custom`, `/calling-queue/leads`.
 
 ### Done when
@@ -3111,8 +3111,9 @@ Dealer Calling Data can create a walk-in / manual lead and call it immediately.
 - [x] POST creates assigned `calling_leads` + assignment for JWT dealer
 - [x] `source_type = custom` (Calling data, not Social)
 - [x] Appears on GET current/next for that dealer
+- [x] `lead_source` persisted + echoed (§DJ)
 
-**Copy-paste:** `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` · HANDOFF **§94** · FE **§82** / **§CJ**
+**Copy-paste:** `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` · HANDOFF **§94** / **§117** · FE **§82** / **§105**
 
 ---
 
@@ -3230,7 +3231,7 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 
 **Status: implemented** — HANDOFF **§110** · `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts`
 
-Purpose `accounts_profit_unlock` on `/approval-otp/send` + `/verify` with sentinel `quotationId` `ACCOUNTS-SITE-PROFIT`; SMS to Kamlesh/Sunil/HR; 4-digit / 30 min; auth Accounts/admin. **Unlock all** and **single unlock** share that same OTP — which rows clear after verify is frontend-only (no per-row OTP id, no lock route). **Dec 11:** ₹0 Cost of site / Profit is shown in the browser with no OTP; amounts > ₹0 stay locked until the same verify. Accounts rows keep returning numeric Cost of site and Profit, including `0` (never omit, null, or mask `0`); no lock flag and no new route.
+Purpose `accounts_profit_unlock` on `/approval-otp/send` + `/verify` with sentinel `quotationId` `ACCOUNTS-SITE-PROFIT`; SMS to Kamlesh/Sunil/**Mohan Sir** (`mohan` `7737015235`, never HR `9251005610`; approve/file-login still use HR); 4-digit / 30 min; auth Accounts/admin. **Unlock all** and **single unlock** share that same OTP — which rows clear after verify is frontend-only (no per-row OTP id, no lock route). **Dec 11:** ₹0 Cost of site / Profit is shown in the browser with no OTP; amounts > ₹0 stay locked until the same verify. Accounts rows keep returning numeric Cost of site and Profit, including `0` (never omit, null, or mask `0`); no lock flag and no new route.
 
 ## §DD — Accounts PI Upload tab (sent to installer / Outside only) — Dec 10 2026
 
@@ -3262,6 +3263,18 @@ Parse `dealerIds[]` / repeated `dealerIds` / JSON string; resolve `dealer_<uuid>
 
 Store `products.earthingWireBrand` (`earthing_wire_brand`, default `JMP`) and `products.earthingWireSize` (`earthing_wire_size`, default `As per Set`) exactly as sent on create/update; echo both camelCase and snake_case on GET; no `JMP → Polycab` rewrite in proposal PDF.
 
+## §DI — Bank fees must save on Submit — Dec 12 2026
+
+**Status: implemented** — HANDOFF **§116** · `BACKEND_BANK_FEES.ts` · FE **§104** · earlier §CE / §86
+
+Persist `quotations.bank_fees` on installment Submit (`PUT|PATCH /quotations/:id/installments`) and fee-only follow-up (`PATCH …/payment-details` with `replaceInstallments: false`, plus `PATCH …/bank-fees` and `/admin/…` twins). Office Outside: `PATCH /admin/office-outside/:id/payment-details`. Admin `payment-details` must not send bank-fees bodies to bank-process. Cash → 0; `bankFees: 0` clears; omit keeps stored. GET list/detail/AM/OO echo `bankFees` / `bank_fees`. Remaining = subtotal − discount − bankFees − paid (fees not paid). Do not 400 when paid + fees covers subtotal. No localStorage.
+
+## §DJ — Custom calling lead source — Dec 12 2026
+
+**Status: implemented** — HANDOFF **§117** · `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` · FE **§105** · earlier §CM / §CJ
+
+Add `calling_leads.lead_source` (do not reuse `source_type`). `POST /api/dealers/me/calling-queue/custom-leads` (+ aliases) requires `leadSource` ∈ `social_media` | `reference` | `deepcall` | `whatsapp_ads` (missing/unknown → 400). Keep `source_type = custom`. Echo `leadSource` / `lead_source` on create and GET current/next.
+
 ---
 
 ## File index (May–June 2026 handoff)
@@ -3273,7 +3286,7 @@ Store `products.earthingWireBrand` (`earthing_wire_brand`, default `JMP`) and `p
 | `BACKEND_CHANGES_METER_SERIAL_OPTIONAL.md` | Meter create/edit/add-stock; `requiresSerialNumbers()` |
 | `BACKEND_ADMIN_QUOTATION_STATUS.ts` | HR upload reference, `patchDealerCallingQueueAction` |
 | `BACKEND_APPROVE_PROPOSAL_FIX.ts` | Approve 400 when proposal is filled (§CF / FE §71) |
-| `BACKEND_BANK_FEES.ts` | Bank fees on payment-details (§CE / FE §70) |
+| `BACKEND_BANK_FEES.ts` | Bank fees persist + GET echo (§DI / FE §104; earlier §CE / FE §70) |
 | `BACKEND_DEALER_PAYMENTS_ALL.ts` | Dealer Payments all approved files (§CG / FE §74) |
 | `BACKEND_STATUS_TIMELINE_OTP_APPROVER.ts` | Status timeline OTP approver (§CH / FE §75) |
 | `BACKEND_DEALER_PAYMENTS_REMAINING.ts` | Dealer Payments remaining = Accounts (§CI / FE §76) |
@@ -3281,7 +3294,7 @@ Store `products.earthingWireBrand` (`earthing_wire_brand`, default `JMP`) and `p
 | `BACKEND_DEALER_CURRENT_QUOTATION.ts` | Dealer is_current + restore (§CK / FE §78) |
 | `BACKEND_FILE_LOGIN_UNLOCK_OTP.ts` | File login unlock OTP (§CL / FE §81 / §CI) |
 | `BACKEND_DEALER_FILE_LOGIN.ts` | File login lock + unlock OTP pointer (§CL) |
-| `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` | Dealer custom calling lead (§CM / FE §82 / §CJ) |
+| `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` | Dealer custom calling lead + lead_source (§DJ / FE §105; earlier §CM / §CJ) |
 | `BACKEND_CALLING_REPORTS_APPROVED.ts` | Calling Reports approved QT rows (§CN / FE §83 / §CK) |
 | `BACKEND_QUOTATION_AD_SOURCE.ts` | Quotation Ad Source (§CO / FE §84 / §CL) |
 | `BACKEND_ACDB_DCDB_CATALOG.ts` | ACDB/DCDB Havells aliases (§CP / FE §85 / §CN) |

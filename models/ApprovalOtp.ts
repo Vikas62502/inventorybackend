@@ -1,7 +1,7 @@
 import { DataTypes, Model, Optional } from 'sequelize';
 import sequelize from '../config/database';
 
-export type ApprovalOtpRecipient = 'kamlesh' | 'sunil' | 'hr';
+export type ApprovalOtpRecipient = 'kamlesh' | 'sunil' | 'hr' | 'mohan';
 /** `assignee` = metering_step OTP sent to a Metering-access user (see `recipientUserId`). */
 export type ApprovalOtpRecipientKey = ApprovalOtpRecipient | 'assignee' | 'visitor';
 export type ApprovalOtpPurpose =

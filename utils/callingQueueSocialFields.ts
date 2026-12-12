@@ -2,6 +2,7 @@ import { Op } from 'sequelize';
 import CallingLead from '../models/CallingLead';
 import CallingLeadUploadBatch from '../models/CallingLeadUploadBatch';
 import { buildLeadFormApiFields } from './callingLeadFormFields';
+import { serializeCustomCallingLeadSourceFields } from './customCallingLeadSource';
 
 type UploadBatchMeta = Pick<
   CallingLeadUploadBatch,
@@ -61,9 +62,12 @@ export const buildDealerQueueSocialFields = (
     platform: lead.platform || null
   };
 
+  // §DJ — custom-lead dropdown lives on calling_leads.lead_source (not source_type).
+  const customLeadSourceFields = serializeCustomCallingLeadSourceFields(lead as any);
+
   if (!isSocial) {
     // Still echo email / form Q&A when present (CSV rarely has them)
-    return { ...identity, ...buildLeadFormApiFields(lead) };
+    return { ...identity, ...customLeadSourceFields, ...buildLeadFormApiFields(lead) };
   }
 
   const uploadFileName = batch?.fileName || null;
@@ -104,6 +108,7 @@ export const buildDealerQueueSocialFields = (
     assigned_person_name: lead.assignedPersonName || null,
     loginFlag: lead.loginFlag ?? null,
     login_flag: lead.loginFlag ?? null,
+    ...customLeadSourceFields,
     ...buildLeadFormApiFields(lead)
   };
 };

@@ -222,6 +222,19 @@ const ensureCallingLeadFormColumns = async (): Promise<void> => {
   }
 };
 
+/** Custom calling lead dropdown (§DJ) — distinct from batch sourceType. */
+const ensureCallingLeadSourceColumn = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      ALTER TABLE calling_leads
+        ADD COLUMN IF NOT EXISTS lead_source VARCHAR(40) NULL;
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure calling_leads.lead_source column', { message });
+  }
+};
+
 /** Social vs Calling source snapshot on each calling action; backfills rows saved before the columns existed. */
 const ensureCallingActionSourceColumns = async (): Promise<void> => {
   try {
@@ -1110,6 +1123,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensurePaymentPhaseCollectDestinationColumn();
     await ensureCallingActionSourceColumns();
     await ensureCallingLeadFormColumns();
+    await ensureCallingLeadSourceColumn();
     await ensureMetaWebhookEventsTable();
     await ensureMetaLeadAdsTable();
     await ensureCreatedCallingAssignmentRemap();

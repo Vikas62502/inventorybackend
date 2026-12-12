@@ -679,6 +679,10 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
           : undefined,
       recipientUsername:
         body.recipientUsername != null ? String(body.recipientUsername) : undefined,
+      mobileNumber:
+        body.mobileNumber != null || body.mobile_number != null
+          ? String(body.mobileNumber ?? body.mobile_number)
+          : undefined,
       purpose: body.purpose != null ? String(body.purpose) : undefined,
       otpPurpose: body.otpPurpose != null ? String(body.otpPurpose) : undefined
     });

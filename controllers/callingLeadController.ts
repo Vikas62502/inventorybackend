@@ -46,6 +46,10 @@ import {
 } from '../utils/callingSheetDecision';
 import { buildLeadFormApiFields } from '../utils/callingLeadFormFields';
 import {
+  parseCustomCallingLeadSource,
+  pickCustomCallingLeadSourceRaw
+} from '../utils/customCallingLeadSource';
+import {
   echoCallingQueueStatus,
   hasCallingAssignee,
   isCreatedOrBlankFinalSheetLead
@@ -4676,7 +4680,7 @@ const textOrNullBody = (value: unknown): string | null => {
 
 /**
  * Dealer walk-in / manual lead → assigned to JWT dealer with source_type=custom.
- * FE: BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts · HANDOFF §82 · REQUIRED §CJ
+ * FE: BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts · HANDOFF §82 / §117 · REQUIRED §CJ / §DJ
  */
 export const createDealerCustomCallingLead = async (req: Request, res: Response): Promise<void> => {
   applyNoCacheHeaders(res);
@@ -4699,6 +4703,20 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
         error: {
           code: 'VAL_001',
           message: 'name and mobile are required'
+        }
+      });
+      return;
+    }
+
+    // §DJ — dropdown lead_source (do not write into source_type).
+    const leadSource = parseCustomCallingLeadSource(pickCustomCallingLeadSourceRaw(body));
+    if (!leadSource) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VAL_LEAD_SOURCE',
+          message:
+            'leadSource is required and must be one of: social_media, reference, deepcall, whatsapp_ads'
         }
       });
       return;
@@ -4741,10 +4759,16 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
 
         if (sameDealer && isOpen && latestAssignment) {
           // Idempotent: return the dealer's existing open lead for this mobile.
+          let dirty = false;
           if (customerNote && !existingLead.customerNote) {
             existingLead.customerNote = customerNote;
-            await existingLead.save({ transaction });
+            dirty = true;
           }
+          if (!(existingLead as any).leadSource) {
+            (existingLead as any).leadSource = leadSource;
+            dirty = true;
+          }
+          if (dirty) await existingLead.save({ transaction });
           const batch = existingLead.batchId
             ? await CallingLeadUploadBatch.findByPk(existingLead.batchId, {
                 attributes: ['id', 'fileName', 'sourceType', 'sourceSheetTab'],
@@ -4753,12 +4777,12 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
             : null;
           leadPayload = {
             ...(await buildCallingLeadQueuePayload(latestAssignment, transaction)),
-            ...buildDealerQueueSocialFields(existingLead, batch)
+            ...buildDealerQueueSocialFields(existingLead, batch),
+            leadSource: (existingLead as any).leadSource || leadSource,
+            lead_source: (existingLead as any).leadSource || leadSource,
+            sourceType: 'custom',
+            source_type: 'custom'
           };
-          if (!leadPayload.sourceType && !leadPayload.source_type) {
-            leadPayload.sourceType = 'custom';
-            leadPayload.source_type = 'custom';
-          }
           return;
         }
 
@@ -4803,12 +4827,15 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
           address,
           customerNote,
           email,
+          leadSource,
           rawPayload: {
             sourceType: 'custom',
             source_type: 'custom',
+            leadSource,
+            lead_source: leadSource,
             createdByDealerId: dealerId
           }
-        },
+        } as any,
         { transaction }
       );
 
@@ -4831,7 +4858,11 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
           fileName: 'dealer-custom',
           sourceType: 'custom',
           sourceSheetTab: null
-        })
+        }),
+        leadSource,
+        lead_source: leadSource,
+        sourceType: 'custom',
+        source_type: 'custom'
       };
     });
 

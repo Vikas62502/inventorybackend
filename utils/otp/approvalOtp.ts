@@ -40,14 +40,21 @@ export const APPROVAL_OTP_RECIPIENTS: Record<
 > = {
   kamlesh: { label: 'Kamlesh Sir', mobileNumber: '9269666646' },
   sunil: { label: 'Sunil Sir', mobileNumber: '9251666646' },
-  hr: { label: 'HR', mobileNumber: '9251005610' }
+  hr: { label: 'HR', mobileNumber: '9251005610' },
+  mohan: { label: 'Mohan Sir', mobileNumber: '7737015235' }
 };
 
 const OTP_TTL_MS = 30 * 60 * 1000;
 
-const normalizeRecipient = (raw: unknown): ApprovalOtpRecipient => {
+const normalizeRecipient = (raw: unknown, purpose?: ApprovalOtpPurpose): ApprovalOtpRecipient => {
   const key = String(raw || 'kamlesh').trim().toLowerCase();
   if (key === 'sunil') return 'sunil';
+  if (purpose === ACCOUNTS_PROFIT_UNLOCK_PURPOSE) {
+    // §DC — Accounts profit unlock uses Mohan Sir (7737015235), never HR (9251005610).
+    if (key === 'mohan' || key === 'hr') return 'mohan';
+    return 'kamlesh';
+  }
+  if (key === 'mohan') return 'mohan';
   if (key === 'hr') return 'hr';
   return 'kamlesh';
 };
@@ -318,6 +325,7 @@ export const sendApprovalOtp = async (input: {
   recipient?: string;
   recipientUserId?: string;
   recipientUsername?: string;
+  mobileNumber?: string;
   purpose?: string;
   otpPurpose?: string;
   /** visit_action only */
@@ -381,10 +389,16 @@ export const sendApprovalOtp = async (input: {
     recipientLabel = resolved.label;
     recipientMobile = resolved.mobile;
   } else {
-    recipientKey = normalizeRecipient(input.recipient);
+    recipientKey = normalizeRecipient(input.recipient, purpose);
     const staticRecipient = APPROVAL_OTP_RECIPIENTS[recipientKey];
     recipientLabel = staticRecipient.label;
     recipientMobile = staticRecipient.mobileNumber;
+    if (purpose === ACCOUNTS_PROFIT_UNLOCK_PURPOSE && input.mobileNumber) {
+      const digits = String(input.mobileNumber).replace(/\D/g, '').slice(-10);
+      if (digits.length === 10 && digits !== APPROVAL_OTP_RECIPIENTS.hr.mobileNumber) {
+        recipientMobile = digits;
+      }
+    }
   }
   const otp = generateFourDigitOtp();
   const expiresAt = new Date(Date.now() + OTP_TTL_MS);
@@ -571,7 +585,7 @@ export const verifyApprovalOtp = async (input: {
     };
   }
 
-  const recipientKey = normalizeRecipient(row.recipientKey);
+  const recipientKey = normalizeRecipient(row.recipientKey, purpose);
   const recipient = APPROVAL_OTP_RECIPIENTS[recipientKey];
   const mobileNumber = row.mobileNumber || recipient.mobileNumber;
 

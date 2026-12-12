@@ -39,6 +39,7 @@ import {
   parseSiteCostFromBody
 } from '../utils/cashLoanAmounts';
 import {
+  bodyMentionsBankFees,
   parseBankFeesAmount,
   pickBankFeesRaw,
   readBankFeesFromRow,
@@ -4098,7 +4099,7 @@ export const updateQuotationPaymentDetails = async (req: Request, res: Response)
       normalizePaymentType((quotation as any).paymentType) ||
       normalizePaymentType((quotation as any).paymentMode);
     const requestedBankFees = parseBankFeesAmount(pickBankFeesRaw(body));
-    const bodyHasBankFees = body.bankFees !== undefined || body.bank_fees !== undefined;
+    const bodyHasBankFees = bodyMentionsBankFees(body);
     const bankFeesFields =
       bodyHasBankFees || paymentTypeForFees === 'cash'
         ? {
@@ -4290,12 +4291,16 @@ export const updateQuotationPaymentDetails = async (req: Request, res: Response)
         }) as any
       );
     } else {
-      // Status-only / site-cost-only update — do not touch installments; skip VAL_012.
+      // Status-only / bank-fees / site-cost — do not touch installments; skip VAL_012.
+      // Paid must match GET (SUM phases). Stale quotation.paidAmount caused VAL_013 on
+      // fee-only PATCH when Accounts marked completed after fees covered the gap (§DI).
       const discountAmt = Number((quotation as any).discountAmount || 0);
       const remainingBaseSubtotal = pickQuotationSubtotalForPayments(
         quotation.get({ plain: true }) as unknown as Record<string, unknown>
       );
-      const paidAmt = Number(quotation.paidAmount || 0);
+      const phasePaidSum = sumPhasePaidAmounts(await loadQuotationPaymentPhases(quotation.id));
+      const paidAmt =
+        phasePaidSum > 0.01 ? phasePaidSum : Number(quotation.paidAmount || 0);
       const reconciled = reconcilePaymentRemainingStatus(
         paymentStatusFromBody ?? quotation.paymentStatus,
         remainingBaseSubtotal,

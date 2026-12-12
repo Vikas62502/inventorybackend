@@ -122,7 +122,7 @@
 | 110 | High | Vendor Outside bill ₹0 → GST / profit / remaining ₹0 | **Done** | §83 / REQUIRED §CB / `BACKEND_SUBVENDOR_LEASER.ts` |
 | 111 | High | Jaipur/Ajmer sheet + 10-min pull + 2-hour write-back (plain status_text) | **Done** | §84 / REQUIRED §CC / `BACKEND_GOOGLE_SHEETS_SOCIAL_LEADS.ts` |
 | 112 | High | Accounts Proposal persisted on admin approve | **Done** | §85 / REQUIRED §CD / `BACKEND_APPROVE_PROPOSAL.ts` |
-| 113 | High | Bank fees persist on payment-details (DB not localStorage) | **Done** | §86 / REQUIRED §CE / FE §70 / §BX / `BACKEND_BANK_FEES.ts` |
+| 113 | High | Bank fees persist on payment-details (DB not localStorage) | **Done** (see also §116 / §DI Dec 12 Submit fix) | §86 / REQUIRED §CE / FE §70 / §BX / `BACKEND_BANK_FEES.ts` |
 | 114 | High | Approve 400 even when Proposal amount is filled | **Done** | §87 / REQUIRED §CF / FE §71 / §BY / `BACKEND_APPROVE_PROPOSAL_FIX.ts` |
 | 115 | High | Dealer Payments: all approved files incl. settled | **Done** | §88 / REQUIRED §CG / FE §74 / §CB / `BACKEND_DEALER_PAYMENTS_ALL.ts` |
 | 116 | High | Status timeline OTP approver name (Kamlesh / Sunil / HR) | **Done** | §89 / REQUIRED §CH / FE §75 / §CC / `BACKEND_STATUS_TIMELINE_OTP_APPROVER.ts` |
@@ -149,6 +149,8 @@
 | 137 | High | Accounts Cost of site / Profit unlock OTP (`accounts_profit_unlock`, sentinel `ACCOUNTS-SITE-PROFIT`) | **Done** | §110 / REQUIRED §DC / FE §98 / `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts` |
 | 138 | High | Accounts PI Upload tab: list echoes + lean `pi-upload-queue` (sent-to-installer ∪ sent-to-outside) | **Done** | §111 / REQUIRED §DD / FE §99 / `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` |
 | 139 | High | Admin Completion details: openable rowDiagramImage + geotagImage (distinct from images[]) | **Done** | §112 / REQUIRED §DE / FE §100 / `BACKEND_VISIT_COMPLETION_MEDIA_OPEN.ts` |
+| 140 | High | Bank fees must save on Submit (persist + GET echo; no localStorage) | **Done** | §116 / REQUIRED §DI / FE §104 / §DI / `BACKEND_BANK_FEES.ts` |
+| 141 | High | Custom calling lead source dropdown (`lead_source` column) | **Done** | §117 / REQUIRED §DJ / FE §105 / §DJ / `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` |
 | 140 | High | HR Assign Leads CSV: parse dealerIds[], resolve dealer_/UUID/users.id/username, Contact No. aliases | **Done** | §113 / REQUIRED §DF / FE §101 / `BACKEND_HR_ASSIGN_LEADS_CSV.ts` |
 | 141 | High | Dealer Office Other expense (`office_inside` check, submit, Accounts verify, quotation GET echo) | **Done** | §114 / REQUIRED §DG / FE §102 / `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` |
 | 142 | Medium | Earthing wire brand (`JMP`) + size (`As per Set`) on quotations: store exact string, echo camel+snake, no JMP→Polycab rewrite | **Done** | §115 / REQUIRED §DH / FE §103 / `BACKEND_EARTHING_WIRE.md` |
@@ -3916,14 +3918,14 @@ Then upsert `subvendor_ledger` for that quotation: set only `proposal` (and loan
 
 ## 86. Bank fees (loan / cash+loan; DB not localStorage) — Oct 30 2026
 
-**Status: implemented** — REQUIRED **§CE** (FE notes §70 / their §BX) · `BACKEND_BANK_FEES.ts`
+**Status: implemented** — REQUIRED **§CE** (FE notes §70 / their §BX) · `BACKEND_BANK_FEES.ts` · **Dec 12 Submit fix → §116 / §DI**
 
-No new route. `yarn migrate` (or bootstrap `ADD COLUMN IF NOT EXISTS`).
+`yarn migrate` (or bootstrap `ADD COLUMN IF NOT EXISTS`).
 
 `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS bank_fees NUMERIC(14,2) DEFAULT 0;`
 `ALTER TABLE office_outside_records ADD COLUMN IF NOT EXISTS bank_fees NUMERIC(14,2) NOT NULL DEFAULT 0;`
 
-`PATCH /quotations/:id/payment-details` and `PATCH /admin/office-outside/:id/payment-details` persist `bankFees` / `bank_fees`. Echo on GET. Cash `paymentType` / `fileType` stores `0`.
+`PATCH /quotations/:id/payment-details`, installments PUT/PATCH, `/bank-fees` aliases, and `PATCH /admin/office-outside/:id/payment-details` persist `bankFees` / `bank_fees`. Echo on GET. Cash `paymentType` / `fileType` stores `0`.
 
 - `paid` = `SUM(installment.paidAmount)` — never add fees
 - `remaining` = subtotal − discount − bankFees − paid (quotations remaining uses amountAfterSubsidy as the base)
@@ -3975,11 +3977,11 @@ Code: `controllers/quotationController.ts` → `getQuotations`.
 
 ## 94. Dealer custom calling lead (**§CM**) — Dec 3 2026
 
-**Status: implemented** — REQUIRED **§CM** (FE notes **§82** / their **§CJ**) · `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts`
+**Status: implemented** — REQUIRED **§CM** (FE notes **§82** / their **§CJ**) · `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` · Dec 12 lead source → **§117** / **§DJ**
 
 `POST /api/dealers/me/calling-queue/custom-leads` (+ aliases `/calling-leads/custom`, `/leads/custom`, `/calling-queue/leads`):
 
-1. Body: `name` + `mobile` required; optional `kNumber`, `city`, `state`, `address`, `customerNote`
+1. Body: `name` + `mobile` required; optional `kNumber`, `city`, `state`, `address`, `customerNote`; **§DJ** also requires `leadSource`
 2. Insert `calling_leads` + `dealer_lead_assignments` for JWT dealer (`status: assigned`)
 3. Batch `sourceType = custom` so queue / reports show Calling data (not Social)
 4. Return lead in same shape as calling-queue current/next; lead appears on GET current/next
@@ -4131,7 +4133,7 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 
 - **Purpose:** `accounts_profit_unlock` (aliases: `accounts_site_profit_unlock`, `cost_of_site_unlock`, `profit_unlock`) on existing `POST /api/approval-otp/send` + `/verify`.
 - **Scope id:** `quotationId` must be sentinel `ACCOUNTS-SITE-PROFIT` (no QT / OO row). Wrong id → **400** `VAL_OTP_SCOPE`.
-- **OTP:** 4-digit, 30 min, replaces prior row for `(quotation_id, purpose)`, erased on verify. Recipients Kamlesh / Sunil / HR (same phones as approve). SMS context: `accounts cost of site unlock`. Never returns OTP digits in JSON.
+- **OTP:** 4-digit, 30 min, replaces prior row for `(quotation_id, purpose)`, erased on verify. Recipients for `accounts_profit_unlock`: `kamlesh` (`9269666646`), `sunil` (`9251666646`), `mohan` (**Mohan Sir**, `7737015235`, also reads `mobileNumber`/`mobile_number`; never texts HR `9251005610`). Approve and file-login OTP still use `hr`. SMS context: `accounts cost of site unlock`. Never returns OTP digits in JSON.
 - **Auth:** account-management / Accounts access / admin (`authenticate` + `requireAnyAccess(['admin','accounts'])`). Approve OTP cannot verify this purpose (purpose must match).
 - **Unlock all vs single row:** **SPA only** after the same verify — no extra BE route, no per-row OTP id. FE always sends the sentinel for both toolbar Unlock all and row/Manage single unlock; which rows clear is frontend state.
 - **Idle / Lock profit:** SPA-only (1 min idle or manual lock) — **no** backend lock route.
@@ -4197,3 +4199,29 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **Store exact string:** `products.earthingWireBrand` / `earthing_wire_brand` (default `'JMP'` if omitted) and `products.earthingWireSize` / `earthing_wire_size` (default `'As per Set'` if omitted) on quotation create and update. Free-text allowed (no catalog enum check).
 - **No rewrite:** `JMP` stays `JMP` (removed the `JMP → Polycab` rewrite in `utils/emails/buildProposalDocument.ts`); chosen sizes like `4mm` stay as saved.
 - **GET echo:** Both camelCase and snake_case keys echoed on `products` (`earthingWireBrand`, `earthing_wire_brand`, `earthingWireSize`, `earthing_wire_size`).
+
+---
+
+## 116. Bank fees must save on Submit (**§DI**) — Dec 12 2026
+
+**Status: implemented** — REQUIRED **§DI** (FE notes **§104**) · `BACKEND_BANK_FEES.ts` · earlier §86 / §CE
+
+Live bug: Accounts entered bank fees → Submit 200 → refresh showed ₹0. Database is source of truth (no localStorage).
+
+- **Persist** `quotations.bank_fees` on `PUT|PATCH /quotations/:id/installments`, `PATCH /quotations/:id/payment-details`, `PATCH /quotations/:id/bank-fees`, and admin twins. OO: `PATCH /admin/office-outside/:id/payment-details`.
+- **Admin fix:** fee-only / accounts payment bodies on `PATCH /admin/quotations/:id/payment-details` route to `updateQuotationPaymentDetails` (not bank-process).
+- **Fee-only remaining:** use `SUM(phase.paidAmount)` so `paymentStatus: completed` after fees does not 400 `VAL_013`.
+- **Cash** stores `0`. Explicit `bankFees: 0` clears; omit keeps stored.
+- **Math:** `paid` = phase sum (fees never added); `remaining` = subtotal − discount − bankFees − paid. Do not 400 when paid + fees covers subtotal.
+- **GET** list/detail/AM/OO echo `bankFees` / `bank_fees` (including `includeMedia=false`).
+
+---
+
+## 117. Custom calling lead source (**§DJ**) — Dec 12 2026
+
+**Status: implemented** — REQUIRED **§DJ** (FE notes **§105**) · `BACKEND_DEALER_CUSTOM_CALLING_LEAD.ts` · earlier §94 / §CM
+
+- **Column:** `calling_leads.lead_source` (VARCHAR) — distinct from batch `source_type`.
+- **POST** `/api/dealers/me/calling-queue/custom-leads` (+ aliases) requires `leadSource` / `lead_source` ∈ `social_media` | `reference` | `deepcall` | `whatsapp_ads`. Missing/unknown → `400 VAL_LEAD_SOURCE`.
+- **Keep** `source_type = custom` always (Social Media dropdown must not make the lead a sheet/social queue lead).
+- **Echo** `leadSource` / `lead_source` on create response and GET `/dealers/me/calling-queue/current` + `/next`.

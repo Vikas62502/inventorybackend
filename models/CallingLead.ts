@@ -14,6 +14,8 @@ interface CallingLeadAttributes {
   state?: string | null;
   customerNote?: string | null;
   email?: string | null;
+  /** Custom-lead dropdown only (§DJ). Not batch source_type. */
+  leadSource?: string | null;
   formAnswers?: object | null;
   rawPayload?: object | null;
   sheetSourceId?: string | null;
@@ -36,7 +38,7 @@ interface CallingLeadAttributes {
   updatedAt?: Date;
 }
 
-interface CallingLeadCreationAttributes extends Optional<CallingLeadAttributes, 'id' | 'batchId' | 'altMobile' | 'kNumber' | 'address' | 'city' | 'state' | 'customerNote' | 'email' | 'formAnswers' | 'rawPayload' | 'sheetSourceId' | 'externalId' | 'sheetRowIndex' | 'platform' | 'campaignName' | 'adName' | 'sheetLeadStatus' | 'remarks' | 'remarks2' | 'assignedPersonName' | 'firstCallResponse' | 'secondCallResponse' | 'loginFlag' | 'finalDecision' | 'finalDecisionReason' | 'sheetCreatedTime' | 'createdAt' | 'updatedAt'> {}
+interface CallingLeadCreationAttributes extends Optional<CallingLeadAttributes, 'id' | 'batchId' | 'altMobile' | 'kNumber' | 'address' | 'city' | 'state' | 'customerNote' | 'email' | 'leadSource' | 'formAnswers' | 'rawPayload' | 'sheetSourceId' | 'externalId' | 'sheetRowIndex' | 'platform' | 'campaignName' | 'adName' | 'sheetLeadStatus' | 'remarks' | 'remarks2' | 'assignedPersonName' | 'firstCallResponse' | 'secondCallResponse' | 'loginFlag' | 'finalDecision' | 'finalDecisionReason' | 'sheetCreatedTime' | 'createdAt' | 'updatedAt'> {}
 
 class CallingLead extends Model<CallingLeadAttributes, CallingLeadCreationAttributes> implements CallingLeadAttributes {
   public id!: string;
@@ -51,6 +53,7 @@ class CallingLead extends Model<CallingLeadAttributes, CallingLeadCreationAttrib
   public state!: string | null;
   public customerNote!: string | null;
   public email!: string | null;
+  public leadSource!: string | null;
   public formAnswers!: object | null;
   public rawPayload!: object | null;
   public sheetSourceId!: string | null;
@@ -124,6 +127,11 @@ CallingLead.init(
     email: {
       type: DataTypes.STRING(256),
       allowNull: true
+    },
+    leadSource: {
+      type: DataTypes.STRING(40),
+      allowNull: true,
+      field: 'lead_source'
     },
     formAnswers: {
       type: DataTypes.JSONB,

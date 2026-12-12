@@ -39,6 +39,7 @@ import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
 import { echoAccountsPaidAmount } from '../utils/quotationPaymentPhases';
 import {
+  bodyMentionsBankFees,
   parseBankFeesAmount,
   pickBankFeesRaw,
   readBankFeesFromRow,
@@ -817,7 +818,7 @@ export const updateOfficeOutsidePaymentDetails = async (req: Request, res: Respo
 
     const fileTypeForFees = (values.fileType as string | undefined) || row.fileType;
     const requestedBankFees = parseBankFeesAmount(pickBankFeesRaw(body));
-    const bodyHasBankFees = body.bankFees !== undefined || body.bank_fees !== undefined;
+    const bodyHasBankFees = bodyMentionsBankFees(body);
     if (bodyHasBankFees || fileTypeForFees === 'cash') {
       values.bankFees = resolvePersistedBankFees({
         paymentType: fileTypeForFees,

@@ -10,7 +10,22 @@ export const pickBankFeesRaw = (
   body: Record<string, unknown> | null | undefined
 ): unknown => {
   if (!body || typeof body !== 'object') return undefined;
-  return body.bankFees ?? body.bank_fees;
+  return (
+    body.bankFees ?? body.bank_fees ?? body.bankFee ?? body.bank_fee
+  );
+};
+
+/** True when the client sent any bank-fees key (including explicit 0 to clear). */
+export const bodyMentionsBankFees = (
+  body: Record<string, unknown> | null | undefined
+): boolean => {
+  if (!body || typeof body !== 'object') return false;
+  return (
+    body.bankFees !== undefined ||
+    body.bank_fees !== undefined ||
+    body.bankFee !== undefined ||
+    body.bank_fee !== undefined
+  );
 };
 
 /** INR ≥ 0, whole rupees. Missing / invalid → null (keep existing). */

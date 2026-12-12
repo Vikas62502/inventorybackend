@@ -33,7 +33,7 @@
  * Recipients (must match FE lib/approval-otp-recipients.ts):
  *   kamlesh  Kamlesh Sir  9269666646  (default)
  *   sunil    Sunil Sir    9251666646
- *   hr       HR           9251005610
+ *   mohan    Mohan Sir    7737015235  (accounts_profit_unlock only; never HR 9251005610)
  *
  * OTP rules (same as approve / file_login_unlock):
  *   - Random 4 digits every send

@@ -134,6 +134,41 @@ function isSiteCostOnlyPaymentDetailsBody(body: Record<string, unknown> | null |
   return !hasBank;
 }
 
+/**
+ * §DI / FE §104 — Account Management payment-details (bank fees, installments, remaining)
+ * must not fall through to bank-process. Fee-only follow-up was returning 200 without
+ * writing `quotations.bank_fees`.
+ */
+function isAccountsPaymentDetailsBody(body: Record<string, unknown> | null | undefined): boolean {
+  if (!body || typeof body !== 'object') return false;
+  if (
+    body.bankFees !== undefined ||
+    body.bank_fees !== undefined ||
+    body.bankFee !== undefined ||
+    body.bank_fee !== undefined
+  ) {
+    return true;
+  }
+  if (isSiteCostOnlyPaymentDetailsBody(body)) return true;
+  const hasPaymentShape =
+    Array.isArray(body.phases) ||
+    Array.isArray(body.installments) ||
+    Array.isArray(body.paymentPhases) ||
+    body.replaceInstallments !== undefined ||
+    body.replace !== undefined ||
+    body.paymentStatus !== undefined ||
+    body.payment_status !== undefined ||
+    body.remaining !== undefined ||
+    body.remainingAmount !== undefined ||
+    body.remaining_amount !== undefined ||
+    body.paymentType !== undefined ||
+    body.payment_type !== undefined ||
+    body.paymentMode !== undefined ||
+    body.payment_mode !== undefined;
+  if (!hasPaymentShape) return false;
+  return !hasBankProcessRouteFields(body);
+}
+
 // All routes require authentication
 router.use(authenticate);
 
@@ -167,12 +202,12 @@ router.patch(
   updateQuotationBankProcess
 );
 /**
- * §17 Bank process OR §30 siteCost-only (FE tries this path as Cost-of-site fallback).
- * Site-cost-only → payment-details handler (does not wipe installments).
- * Otherwise → bank process (metering / admin / installer / banking).
+ * §17 Bank process OR §30/§DI Accounts payment-details (FE Cost-of-site + bank fees fallbacks).
+ * Bank fees / installments / remaining / siteCost → payment-details (does not wipe phases
+ * when replaceInstallments: false). Otherwise → bank process.
  */
 router.patch('/quotations/:quotationId/payment-details', (req, res) => {
-  if (isSiteCostOnlyPaymentDetailsBody(req.body as Record<string, unknown>)) {
+  if (isAccountsPaymentDetailsBody(req.body as Record<string, unknown>)) {
     return authorizeAccountManagerOrAdminPayment(req, res, () => {
       validate(updatePaymentDetailsSchema)(req, res, () => {
         void updateQuotationPaymentDetails(req, res);
@@ -189,6 +224,14 @@ router.patch('/quotations/:quotationId/payment-details', (req, res) => {
 /** §30 optional alias — Account Management Cost of site (hard refresh / multi-device). */
 router.patch(
   '/quotations/:quotationId/site-cost',
+  authorizeAccountManagerOrAdminPayment,
+  validate(updatePaymentDetailsSchema),
+  updateQuotationPaymentDetails
+);
+
+/** §DI / FE §104 — Bank fees alias (same handler; replaceInstallments: false). */
+router.patch(
+  '/quotations/:quotationId/bank-fees',
   authorizeAccountManagerOrAdminPayment,
   validate(updatePaymentDetailsSchema),
   updateQuotationPaymentDetails

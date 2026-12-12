@@ -105,7 +105,10 @@ export const createDealerCustomCallingLeadSchema = z
     altMobile: z.string().trim().max(20).optional(),
     email: z.string().trim().max(200).optional(),
     sourceType: z.string().trim().max(40).optional(),
-    source_type: z.string().trim().max(40).optional()
+    source_type: z.string().trim().max(40).optional(),
+    /** §DJ — Social Media | Reference | DeepCall | Whats app ads */
+    leadSource: z.string().trim().max(40).optional(),
+    lead_source: z.string().trim().max(40).optional()
   })
   .passthrough();
 

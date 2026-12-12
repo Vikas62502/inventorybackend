@@ -1050,6 +1050,8 @@ router.patch('/:quotationId/payment-details', (req, res) => {
 });
 /** §30 optional alias — same handler as payment-details (siteCost-only body OK). */
 router.patch('/:quotationId/site-cost', authorizeAccountManagerOrAdminPayment, validate(updatePaymentDetailsSchema), updateQuotationPaymentDetails);
+/** §DI / FE §104 — Bank fees alias (persist quotations.bank_fees; do not wipe phases). */
+router.patch('/:quotationId/bank-fees', authorizeAccountManagerOrAdminPayment, validate(updatePaymentDetailsSchema), updateQuotationPaymentDetails);
 router.patch('/:quotationId/installments', authorizeAccountManagerOrAdminPayment, validate(updatePaymentDetailsSchema), updateQuotationPaymentDetails);
 router.put('/:quotationId/installments', authorizeAccountManagerOrAdminPayment, validate(updatePaymentDetailsSchema), updateQuotationPaymentDetails);
 router.patch('/:quotationId/payment-mode', authorizeAccountManagerOrAdminPayment, validate(updatePaymentModeSchema), updateQuotationPaymentDetails);
