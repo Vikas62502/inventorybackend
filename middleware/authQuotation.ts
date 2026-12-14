@@ -672,7 +672,10 @@ export const authorizeDealerOrAccountManager = (req: Request, res: Response, nex
   if (
     (req.user && (req.user.role === 'account-management' || req.user.role === 'hr')) ||
     allowByAccess(req, 'accounts') ||
-    allowByAccess(req, 'quotation')
+    allowByAccess(req, 'quotation') ||
+    // §DO / §DN — PI Upload tab Send to uploaded
+    allowByAccess(req, 'pi_upload') ||
+    allowByAccess(req, 'admin')
   ) {
     next();
     return;

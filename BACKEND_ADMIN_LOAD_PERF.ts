@@ -122,11 +122,13 @@
  * [x] includeMedia=false omits photo/document payloads on list GETs
  * [x] includeVisits=false omits visit arrays
  * [x] pagination.total + totalPages always present on list responses
- * [ ] GET /admin/quotations?page=1&limit=250 typically < 300ms / < 200KB
+ * [~] GET /admin/quotations?page=1&limit=250 — leaner (skip OTP/PI/meter S3 when
+ *     includeMedia=false; keep expenses); dealers directory uses one GROUP BY stats query
  * [x] GET /admin/statistics does not scan all quotation blobs
  * [x] Detail GET by id still returns full media when opened
  * [x] Restart API after deploy
- * Code: utils/listQueryFlags.ts · adminController / quotationController / workflowController
+ * Dec 14 2026: default AM list limit 250; batch customPanels; S3 map concurrency 12
+ * Code: utils/listQueryFlags.ts · adminController / quotationController / workflowController / s3Service
  *
  * Related copy-paste:
  *   BACKEND_LIST_FAST_PATH.ts     (§69 / §BW)

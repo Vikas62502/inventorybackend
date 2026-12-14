@@ -13,7 +13,16 @@ export type WorkflowModuleKey =
   | 'metering'
   | 'final_confirmation'
   | 'visitor_reports'
-  | 'calling_reports';
+  | 'calling_reports'
+  /** §DN — Admin Quotations / PI Upload section rules (persist + echo). */
+  | 'admin_quotations'
+  | 'pi_upload'
+  | 'project_estimated_cost'
+  | 'customer_journey'
+  | 'customers'
+  | 'meta_lead_ads'
+  | 'catalog'
+  | 'subvendor';
 export type ModulePermissionLevel = 'none' | 'read' | 'write';
 export type ModulePermissionScope = 'everyone' | 'selected_users' | 'office_only';
 
@@ -38,7 +47,15 @@ export const WORKFLOW_MODULE_KEYS: WorkflowModuleKey[] = [
   'metering',
   'final_confirmation',
   'visitor_reports',
-  'calling_reports'
+  'calling_reports',
+  'admin_quotations',
+  'pi_upload',
+  'project_estimated_cost',
+  'customer_journey',
+  'customers',
+  'meta_lead_ads',
+  'catalog',
+  'subvendor'
 ];
 
 /** Legacy DB/input → canonical scope (§AK: no dealer exclusion for everyone). */
@@ -109,6 +126,24 @@ export const normalizeModuleFieldPermissions = (raw: unknown): ModuleFieldPermis
   if (o.visitorReports != null) out.visitor_reports = normalizeModulePermissionRule(o.visitorReports);
   if (o.calling_reports != null) out.calling_reports = normalizeModulePermissionRule(o.calling_reports);
   if (o.callingReports != null) out.calling_reports = normalizeModulePermissionRule(o.callingReports);
+  // §DN — Admin Users section rules (do not drop unknown → 400; store known grant keys)
+  if (o.admin_quotations != null) out.admin_quotations = normalizeModulePermissionRule(o.admin_quotations);
+  if (o.adminQuotations != null) out.admin_quotations = normalizeModulePermissionRule(o.adminQuotations);
+  if (o.pi_upload != null) out.pi_upload = normalizeModulePermissionRule(o.pi_upload);
+  if (o.piUpload != null) out.pi_upload = normalizeModulePermissionRule(o.piUpload);
+  if (o.project_estimated_cost != null) {
+    out.project_estimated_cost = normalizeModulePermissionRule(o.project_estimated_cost);
+  }
+  if (o.projectEstimatedCost != null) {
+    out.project_estimated_cost = normalizeModulePermissionRule(o.projectEstimatedCost);
+  }
+  if (o.customer_journey != null) out.customer_journey = normalizeModulePermissionRule(o.customer_journey);
+  if (o.customerJourney != null) out.customer_journey = normalizeModulePermissionRule(o.customerJourney);
+  if (o.customers != null) out.customers = normalizeModulePermissionRule(o.customers);
+  if (o.meta_lead_ads != null) out.meta_lead_ads = normalizeModulePermissionRule(o.meta_lead_ads);
+  if (o.metaLeadAds != null) out.meta_lead_ads = normalizeModulePermissionRule(o.metaLeadAds);
+  if (o.catalog != null) out.catalog = normalizeModulePermissionRule(o.catalog);
+  if (o.subvendor != null) out.subvendor = normalizeModulePermissionRule(o.subvendor);
   return out;
 };
 

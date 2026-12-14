@@ -154,6 +154,9 @@
 | 142 | High | Customer Journey complete flow (filters + stage fields) | **Done** | §118 / REQUIRED §DK / FE §106 / §DK / `BACKEND_CUSTOMER_JOURNEY.ts` |
 | 143 | High | Customer Journey approved only + calling history search | **Done** | §119 / REQUIRED §DL / FE §107 / §DL / `BACKEND_CUSTOMER_JOURNEY.ts` |
 | 144 | High | Accounts Vendor expenses / Office expenses tabs + ledger Others | **Done** | §120 / REQUIRED §DM / FE §108 / §DM / `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` · `BACKEND_SITE_ADDITION_EXPENSES.ts` · `BACKEND_SUBVENDORS.ts` |
+| 145 | High | Users access stays after reload (Quotations, PI Upload) | **Done** | §121 / REQUIRED §DN / FE §109 / §DN / `BACKEND_USER_ACCESS.ts` |
+| 146 | High | PI Upload Uploaded tab + Send to uploaded (persist flag) | **Done** | §122 / REQUIRED §DO / FE §110 / §DO / `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` |
+| 147 | High | IFSC saved as typed (no ^[A-Z]{4}0…$ reject on approve / file login) | **Done** | §123 / REQUIRED §DP / FE §111 / §DP / `BACKEND_ADMIN_QUOTATION_STATUS.ts` |
 | 140 | High | HR Assign Leads CSV: parse dealerIds[], resolve dealer_/UUID/users.id/username, Contact No. aliases | **Done** | §113 / REQUIRED §DF / FE §101 / `BACKEND_HR_ASSIGN_LEADS_CSV.ts` |
 | 141 | High | Dealer Office Other expense (`office_inside` check, submit, Accounts verify, quotation GET echo) | **Done** | §114 / REQUIRED §DG / FE §102 / `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` |
 | 142 | Medium | Earthing wire brand (`JMP`) + size (`As per Set`) on quotations: store exact string, echo camel+snake, no JMP→Polycab rewrite | **Done** | §115 / REQUIRED §DH / FE §103 / `BACKEND_EARTHING_WIRE.md` |
@@ -4265,3 +4268,35 @@ Admin Customer Journey merges calling-actions + quotations; stages stay Pending 
 - **Cost of site:** vendor = PI + file + GST + others + approved site-addition + accountExpenses; table = PI + others + approved site-addition + accountExpenses.
 - **Lists:** each tab’s rows stay on their own API/table (no cross-write).
 - **Accept:** Vendor expense ₹500 + Others ₹200 survive refresh; Dealer Office row only on Vendor tab; approved visitor only on Office tab.
+
+---
+
+## 121. Users access stays after reload — Quotations / PI Upload (**§DN**) — Dec 14 2026
+
+**Status: implemented** — REQUIRED **§DN** (FE notes **§109**) · `BACKEND_USER_ACCESS.ts` · `utils/userAccess.ts` · `utils/moduleFieldPermissions.ts` · validations dealer/AM/visitor
+
+- **ACCESS_KEYS** Zod enum includes `admin_quotations`, `pi_upload`, and every Admin Users checkbox key.
+- PUT merges `access` / `permissions` with `address.dashboardAccess`; stores the full array.
+- GET list + login echo `access`, `permissions`, `address.dashboardAccess`, and `moduleFieldPermissions` (incl. Quotations / PI Upload rules).
+- **Guards:** `admin_quotations` → Admin Quotations list; `pi_upload` → PI upload + `pi-upload-queue` (without requiring full Accounts).
+
+---
+
+## 122. PI Upload Uploaded tab + Send to uploaded (**§DO**) — Dec 14 2026
+
+**Status: implemented** — REQUIRED **§DO** (FE notes **§110**) · `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` · migration `20261214150000-add-pi-marked-uploaded.js`
+
+- **Echo:** approved QT lists (`includeMedia=true` / `status=approved`) + OO lists return openable `piUploadUrls` / `piUploadUrl`.
+- **Column:** `pi_marked_uploaded` (boolean, default false) on `quotations` and `office_outside_records`.
+- **PATCH:** `/quotations/:id` and `/admin/office-outside/:id` accept `{ piMarkedUploaded: true|false }` with no file; never clears PI URLs.
+- **Uploaded** = urls present OR flag true. **Move back** sets flag false only.
+
+---
+
+## 123. IFSC saved as typed (**§DP**) — Dec 14 2026
+
+**Status: implemented** — REQUIRED **§DP** (FE notes **§111**) · `BACKEND_ADMIN_QUOTATION_STATUS.ts` · migration `20261214160000-widen-quotation-ifsc-columns.js`
+
+- Approve (`PATCH …/status`) and file login (`PATCH …/file-login`) for loan/mix: require bank name + **non-empty** IFSC.
+- Do **not** reject codes that fail `^[A-Z]{4}0[A-Z0-9]{6}$` (e.g. `BARBOBEGASX`). Store as typed (trim / strip spaces only).
+- Columns `bankIfsc` / `fileBankIfsc` widened to VARCHAR(32). List + detail echo the same code after refresh.

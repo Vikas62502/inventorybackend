@@ -8,6 +8,14 @@ import { v4 as uuidv4 } from 'uuid';
 import { normalizeInventoryRole } from '../utils/inventoryRole';
 import { resolveAccess } from '../utils/userAccess';
 import { workflowPermissionFieldsForApi } from '../utils/moduleFieldPermissions';
+import { normalizeDealerAddress } from '../utils/userAddress';
+
+/** §DN — login user.address includes dashboardAccess (same as access[]). */
+const loginAddressWithAccess = (row: Record<string, unknown>, access: string[]) => ({
+  ...normalizeDealerAddress(row),
+  dashboardAccess: access,
+  dashboard_access: access
+});
 
 // Login - for dealers and visitors
 export const login = async (req: Request, res: Response): Promise<void> => {
@@ -103,6 +111,10 @@ export const login = async (req: Request, res: Response): Promise<void> => {
             role: dealer.role,
             access,
             permissions: access,
+            address: loginAddressWithAccess(
+              dealer.toJSON() as unknown as Record<string, unknown>,
+              access
+            ),
             ...workflowPermissionFieldsForApi(dealer.toJSON() as unknown as Record<string, unknown>),
             isActive: dealer.isActive,
             // Quotation Admin may open Inventory with this same token (no second login)
@@ -184,6 +196,10 @@ export const login = async (req: Request, res: Response): Promise<void> => {
             role: 'visitor',
             access,
             permissions: access,
+            address: loginAddressWithAccess(
+              visitor.toJSON() as unknown as Record<string, unknown>,
+              access
+            ),
             ...workflowPermissionFieldsForApi(visitor.toJSON() as unknown as Record<string, unknown>)
           },
           expiresIn: 3600
@@ -364,6 +380,10 @@ export const login = async (req: Request, res: Response): Promise<void> => {
             role: updatedAccountManager!.role,
             access,
             permissions: access,
+            address: loginAddressWithAccess(
+              updatedAccountManager!.toJSON() as unknown as Record<string, unknown>,
+              access
+            ),
             ...workflowPermissionFieldsForApi(updatedAccountManager!.toJSON() as unknown as Record<string, unknown>),
             isActive: updatedAccountManager!.isActive,
             emailVerified: updatedAccountManager!.emailVerified || false,

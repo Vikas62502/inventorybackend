@@ -524,6 +524,9 @@ export async function resolveBrowsableMediaUrls(
 }
 
 /** Deduped presign map keyed by trimmed original value. Same URLs as `resolveBrowsableMediaUrl`. */
+/** Cap parallel S3/presign work on fat list pages (§CQ). */
+const MEDIA_URL_MAP_CONCURRENCY = 12;
+
 export async function resolveBrowsableMediaUrlMap(
   values: Iterable<unknown>,
   expiresIn?: number
@@ -533,11 +536,15 @@ export async function resolveBrowsableMediaUrlMap(
     if (typeof value === 'string' && value.trim()) unique.add(value.trim());
   }
   const map = new Map<string, string | null>();
-  await Promise.all(
-    [...unique].map(async (value) => {
-      map.set(value, await resolveBrowsableMediaUrl(value, expiresIn));
-    })
-  );
+  const list = [...unique];
+  for (let i = 0; i < list.length; i += MEDIA_URL_MAP_CONCURRENCY) {
+    const chunk = list.slice(i, i + MEDIA_URL_MAP_CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (value) => {
+        map.set(value, await resolveBrowsableMediaUrl(value, expiresIn));
+      })
+    );
+  }
   return map;
 }
 

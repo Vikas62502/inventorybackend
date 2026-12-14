@@ -3302,6 +3302,32 @@ Four amounts stay separate (label renames do not merge streams):
 
 Cost of site vendor = PI + file + GST + `others` + approved office site-addition + `accountExpenses`. Table cost of site = PI + `others` + approved office site-addition + `accountExpenses`. Dealer-office approve must not write `others`, `accountExpenses`, or site-addition. Each Expenses tab list returns only its own rows.
 
+## §DN — Users access stays after reload (Quotations, PI Upload) — Dec 14 2026
+
+**Status: implemented** — HANDOFF **§121** · `BACKEND_USER_ACCESS.ts` · `utils/userAccess.ts` · FE **§109**
+
+- Zod / `ACCESS_KEYS` include `admin_quotations`, `pi_upload`, and every other Admin Users checkbox key.
+- PUT dealers / account-managers / visitors persist the full `access` / `permissions` array (also merges `address.dashboardAccess`).
+- GET list + `POST /auth/login` echo `access`, `permissions`, `address.dashboardAccess`, and `moduleFieldPermissions` (incl. `admin_quotations` / `pi_upload`).
+- `admin_quotations` opens Admin Quotations (view-only filter); `pi_upload` opens PI upload + queue without full Accounts.
+
+## §DO — PI Upload Uploaded tab + Send to uploaded — Dec 14 2026
+
+**Status: implemented** — HANDOFF **§122** · `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` · FE **§110**
+
+- Approved QT + OO lists echo openable `piUploadUrls` / `piUploadUrl` (incl. `includeMedia=true`).
+- `pi_marked_uploaded` on quotations + office_outside_records (default false).
+- `PATCH /quotations/:id` and `PATCH /admin/office-outside/:id` set `{ piMarkedUploaded }` without wiping PI files.
+- List / get-by-id / lean queue echo `piMarkedUploaded`. Uploaded = URLs **or** flag.
+
+## §DP — IFSC saved as typed — Dec 14 2026
+
+**Status: implemented** — HANDOFF **§123** · `BACKEND_ADMIN_QUOTATION_STATUS.ts` · FE **§111**
+
+- Loan / cash+loan approve + file login: bank name still required; IFSC must be non-empty only.
+- Do not enforce `^[A-Z]{4}0[A-Z0-9]{6}$` (accept e.g. `BARBOBEGASX`). Persist as typed; echo on list + detail.
+- `bankIfsc` / `fileBankIfsc` → VARCHAR(32). Blank IFSC still 400.
+
 ---
 
 ## File index (May–June 2026 handoff)
@@ -3311,7 +3337,7 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 | `BACKEND_CHANGES_HANDOFF.md` | Sprint checklist, §1 HR counts, §3–§4 calling, **§4.5.1**, §17 installation, §18 products, §19 visits |
 | `BACKEND_CHANGES_REQUIRED.md` | §X PDF, §Y priority, **§L.1** send to metering, **§M** final confirmation, §M.0 install, §N/**§6** meter serials, §Z, **§E** calling queue |
 | `BACKEND_CHANGES_METER_SERIAL_OPTIONAL.md` | Meter create/edit/add-stock; `requiresSerialNumbers()` |
-| `BACKEND_ADMIN_QUOTATION_STATUS.ts` | HR upload reference, `patchDealerCallingQueueAction` |
+| `BACKEND_ADMIN_QUOTATION_STATUS.ts` | HR upload reference, `patchDealerCallingQueueAction`; IFSC as typed (§DP / FE §111) |
 | `BACKEND_APPROVE_PROPOSAL_FIX.ts` | Approve 400 when proposal is filled (§CF / FE §71) |
 | `BACKEND_BANK_FEES.ts` | Bank fees persist + GET echo (§DI / FE §104; earlier §CE / FE §70) |
 | `BACKEND_DEALER_PAYMENTS_ALL.ts` | Dealer Payments all approved files (§CG / FE §74) |
@@ -3344,5 +3370,7 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 | `BACKEND_HR_ASSIGN_LEADS_CSV.ts` | HR Assign Leads CSV + dealer pool resolve (§DF / FE §101) |
 | `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` | Dealer Office / Vendor expenses tab (§DM / FE §108; earlier §DG / FE §102) |
 | `BACKEND_SUBVENDORS.ts` | Subvendor ledger + `accountExpenses` (§DM / FE §108; earlier §BD) |
+| `BACKEND_USER_ACCESS.ts` | Users access keys + Quotes/PI Upload persist (§DN / FE §109; earlier §AU) |
+| `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` | PI Upload Uploaded tab + Send to uploaded (§DO / FE §110; earlier §DD) |
 | `BACKEND_EARTHING_WIRE.md` | Earthing wire brand + size on quotations (§DH / FE §103) |
 | `controllers/callingLeadController.ts` | Calling queue implementation |

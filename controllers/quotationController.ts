@@ -55,7 +55,12 @@ import {
   quotationProposalDateApiFields,
   touchQuotationProposalValidity
 } from '../utils/quotationApiJson';
-import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
+import {
+  loadPiUploadFieldsMap,
+  parsePiMarkedUploaded,
+  piMarkedUploadedApiFields,
+  piUploadApiFields
+} from '../utils/accountPiUploads';
 import { buildSiteAdditionApiFields, loadSiteAdditionFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
 import {
   buildDealerOfficeOtherExpenseApiFields,
@@ -1613,9 +1618,10 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
     const page = parseInt(req.query.page as string) || 1;
     const limitParam = req.query.limit as string | undefined;
     const wantsReleasedInstallerList = isReleasedToInstallerListQuery(req.query as Record<string, unknown>);
+    // §CQ — default 250 (match FE progressive pages); never unbounded.
     const limit = limitParam
       ? Math.min(Math.max(parseInt(limitParam, 10) || 20, 1), 1000)
-      : 1000;
+      : 250;
     const offset = limit ? (page - 1) * limit : undefined;
     // §86 / §CQ — list GETs default includeMedia/includeVisits false
     const { includeMedia, includeVisits } = listQueryFromReq(req);
@@ -1808,12 +1814,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         as: 'products',
         required: false
       },
-      {
-        model: CustomPanel,
-        as: 'customPanels',
-        required: false,
-        separate: true
-      },
+      // customPanels batched after find (avoid Sequelize separate:true N+1)
       ...(includeMedia
         ? [
             {
@@ -1853,7 +1854,8 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         include: listIncludes,
         limit,
         offset,
-        order: listOrder
+        order: listOrder,
+        attributes: { exclude: ['systemHistory', 'subsidyCheques'] }
       });
     } else {
       quotations = await Quotation.findAndCountAll({
@@ -1861,25 +1863,41 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         include: listIncludes,
         limit,
         offset,
-        order: listOrder
+        order: listOrder,
+        attributes: { exclude: ['systemHistory', 'subsidyCheques'] }
       });
     }
 
     const quotationIds = quotations.rows.map((q: any) => String(q.id));
-    const [phaseMap, documentUrlByValue, meterUrlMap, stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId, dealerOfficeOtherByQuotationId] = await Promise.all([
+    // Accounts Manage needs PI echo even when includeMedia=false; dealer lists skip S3.
+    const needListPi = includeMedia || isAccountManager || listAllApprovedAccounts;
+    const needListOtp = includeMedia;
+    const needMeterUrls = includeMedia;
+    const [phaseMap, documentUrlByValue, meterUrlMap, stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId, dealerOfficeOtherByQuotationId, customPanelRows] = await Promise.all([
       fetchPaymentPhasesByQuotationIds(quotationIds),
       includeMedia
         ? prefetchQuotationDocumentSignedUrls(quotations.rows.map((q: any) => (q as any).documents))
         : Promise.resolve(new Map()),
-      resolveBrowsableMediaUrlMap(
-        quotations.rows.map((q: any) => (q as any).meterDocumentImageUrl),
-        METER_DOC_PRESIGN_TTL_SECONDS
-      ),
-      loadStepOtpVerificationsMap(quotationIds),
-      loadPiUploadFieldsMap(quotationIds),
+      needMeterUrls
+        ? resolveBrowsableMediaUrlMap(
+            quotations.rows.map((q: any) => (q as any).meterDocumentImageUrl),
+            METER_DOC_PRESIGN_TTL_SECONDS
+          )
+        : Promise.resolve(new Map()),
+      needListOtp ? loadStepOtpVerificationsMap(quotationIds) : Promise.resolve(new Map()),
+      needListPi ? loadPiUploadFieldsMap(quotationIds) : Promise.resolve(new Map()),
       loadSiteAdditionFieldsMap(quotationIds),
-      loadDealerOfficeOtherExpenseFieldsMap(quotationIds)
+      loadDealerOfficeOtherExpenseFieldsMap(quotationIds),
+      quotationIds.length
+        ? CustomPanel.findAll({ where: { quotationId: { [Op.in]: quotationIds } } })
+        : Promise.resolve([])
     ]);
+    const customPanelsByQuotationId = new Map<string, any[]>();
+    for (const panel of customPanelRows as any[]) {
+      const qid = String(panel.quotationId);
+      if (!customPanelsByQuotationId.has(qid)) customPanelsByQuotationId.set(qid, []);
+      customPanelsByQuotationId.get(qid)!.push(panel);
+    }
 
     const formattedQuotations = await Promise.all(quotations.rows.map(async q => {
       const customer = (q as any).customer;
@@ -1959,7 +1977,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
 
       const productListFields = quotationProductEnrichmentFields(
         products,
-        (q as any).customPanels,
+        customPanelsByQuotationId.get(String(q.id)) || [],
         q.systemType,
         (q as any).systemKw
       );
@@ -2014,6 +2032,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         ...stepOtpVerificationApiFields(stepOtpByQuotationId.get(String(q.id))),
         // Account Management PI files — always echoed (not media-stripped) so Manage survives refresh.
         ...(piByQuotationId.get(String(q.id)) || piUploadApiFields([])),
+        ...piMarkedUploadedApiFields(row as Record<string, unknown>),
         ...(siteAdditionByQuotationId.get(String(q.id)) || buildSiteAdditionApiFields({})),
         ...(dealerOfficeOtherByQuotationId.get(String(q.id)) || buildDealerOfficeOtherExpenseApiFields(null)),
         ...serializeInstallationReleaseFields(row),
@@ -2714,6 +2733,9 @@ export const getQuotationById = async (req: Request, res: Response): Promise<voi
         ...(await loadStepOtpVerificationApiFields(String(quotation.id))),
         ...(await loadSiteAdditionFields(String(quotation.id))),
         ...(await loadDealerOfficeOtherExpenseFields(String(quotation.id))),
+        ...((await loadPiUploadFieldsMap([String(quotation.id)])).get(String(quotation.id)) ||
+          piUploadApiFields([])),
+        ...piMarkedUploadedApiFields(rowById as Record<string, unknown>),
         subtotal: Number(quotation.subtotal || finalPricing.subtotal),
         paidAmount: sumPhasePaidAmounts(phaseRows as PaymentPhaseRecord[]),
         remaining: remainingAmount,
@@ -3545,6 +3567,46 @@ export const restoreQuotationCurrent = async (req: Request, res: Response): Prom
       return;
     }
 
+    // §DO — Send to uploaded / Move back (no file; do not wipe PI URLs).
+    if (String(req.method || '').toUpperCase() === 'PATCH') {
+      const markedRaw = body.piMarkedUploaded ?? body.pi_marked_uploaded;
+      if (markedRaw !== undefined) {
+        const marked = parsePiMarkedUploaded(markedRaw);
+        if (marked === undefined) {
+          res.status(400).json({
+            success: false,
+            error: { code: 'VAL_001', message: 'piMarkedUploaded must be true or false' }
+          });
+          return;
+        }
+        const whereFlag: any = { id: quotationId };
+        if (isAccountManager) {
+          whereFlag.status = 'approved';
+        } else if (req.dealer && req.dealer.role !== 'admin') {
+          whereFlag.dealerId = req.dealer.id;
+        }
+        const target = await Quotation.findOne({ where: whereFlag, attributes: ['id', 'piMarkedUploaded'] });
+        if (!target) {
+          res.status(404).json({
+            success: false,
+            error: { code: 'RES_001', message: 'Quotation not found' }
+          });
+          return;
+        }
+        await target.update({ piMarkedUploaded: marked });
+        const fields = piMarkedUploadedApiFields({ piMarkedUploaded: marked });
+        res.json({
+          success: true,
+          data: {
+            id: String(target.id),
+            ...fields
+          },
+          ...fields
+        });
+        return;
+      }
+    }
+
     // PATCH fallback from FE restoreAsCurrent: require { isCurrent: true }.
     if (String(req.method || '').toUpperCase() === 'PATCH') {
       const wantsCurrent =
@@ -3558,7 +3620,7 @@ export const restoreQuotationCurrent = async (req: Request, res: Response): Prom
           error: {
             code: 'VAL_001',
             message:
-              'PATCH /quotations/:id supports restoring current via { isCurrent: true }, or Final Settlement fields (finalSettlementApplied / remaining 0)'
+              'PATCH /quotations/:id supports restoring current via { isCurrent: true }, Final Settlement fields, or { piMarkedUploaded: true|false }'
           }
         });
         return;
@@ -5724,20 +5786,20 @@ export const uploadAccountPiDocuments = async (req: Request, res: Response): Pro
     const role = req.user?.role;
     // Anyone with Account Management write access: role account-management / hr, or the
     // Accounts access checkbox on a multi-access login; plus admins.
-    const hasAccountsGrant = canAccessSection(
-      {
-        role: req.user?.role ?? req.dealer?.role,
-        access: (req.user as any)?.access ?? (req.dealer as any)?.access,
-        permissions: (req.user as any)?.permissions,
-        username: req.user?.username ?? req.dealer?.username
-      },
-      'accounts'
-    );
+    const accessLike = {
+      role: req.user?.role ?? req.dealer?.role,
+      access: (req.user as any)?.access ?? (req.dealer as any)?.access,
+      permissions: (req.user as any)?.permissions,
+      username: req.user?.username ?? req.dealer?.username
+    };
+    const hasAccountsGrant = canAccessSection(accessLike, 'accounts');
+    // §DN — PI Upload checkbox opens this route without full Accounts.
+    const hasPiUploadGrant = canAccessSection(accessLike, 'pi_upload');
     const isAccountManager = role === 'account-management' || role === 'hr' || hasAccountsGrant;
     const isInventoryAdmin =
       role === 'super-admin' || role === 'super-admin-manager' || role === 'admin' || hasAdminPanelAccess(req);
     const isQuotationAdmin = req.dealer?.role === 'admin';
-    if (!isAccountManager && !isInventoryAdmin && !isQuotationAdmin) {
+    if (!isAccountManager && !isInventoryAdmin && !isQuotationAdmin && !hasPiUploadGrant) {
       res.status(403).json({
         success: false,
         error: { code: 'AUTH_004', message: 'Insufficient permissions' }
@@ -5892,13 +5954,19 @@ export const uploadAccountPiDocuments = async (req: Request, res: Response): Pro
 
     const piUploadUrls = await resolveBrowsableMediaUrls(nextKeysOrdered);
     const piUploadUrl = piUploadUrls[0] ?? null;
+    const markedFields = piMarkedUploadedApiFields(
+      (quotation as any).get
+        ? ((quotation as any).get({ plain: true }) as Record<string, unknown>)
+        : ((quotation as unknown) as Record<string, unknown>)
+    );
 
     const responsePayload = {
       quotationId,
       piUploadUrl,
       piUploadUrls,
       pi_upload_url: piUploadUrl,
-      pi_upload_urls: piUploadUrls
+      pi_upload_urls: piUploadUrls,
+      ...markedFields
     };
 
     res.json({

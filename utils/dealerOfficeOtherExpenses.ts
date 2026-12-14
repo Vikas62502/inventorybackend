@@ -336,8 +336,30 @@ export const verifyDealerOfficeOtherExpense = async (params: {
 
 export const listDealerOfficeOtherExpenses = async (opts?: {
   verification?: OtherExpenseVerification;
+  page?: number;
+  limit?: number;
 }) => {
   const whereClause = opts?.verification ? 'WHERE e.verification = :verification' : '';
+  const page = Math.max(1, Number(opts?.page) || 1);
+  const limit = Math.min(Math.max(Number(opts?.limit) || 250, 1), 1000);
+  const offset = (page - 1) * limit;
+  const replacements: Record<string, unknown> = {
+    limit,
+    offset,
+    ...(opts?.verification ? { verification: opts.verification } : {})
+  };
+
+  const countRows = await sequelize.query<{ total: string | number }>(
+    `SELECT COUNT(*)::int AS total
+       FROM quotation_dealer_office_other_expenses e
+       ${whereClause}`,
+    {
+      replacements: opts?.verification ? { verification: opts.verification } : {},
+      type: QueryTypes.SELECT
+    }
+  );
+  const total = Number(countRows[0]?.total) || 0;
+
   const rows = await sequelize.query<
     DealerOfficeOtherExpenseRow & {
       customer_name: string | null;
@@ -357,14 +379,15 @@ export const listDealerOfficeOtherExpenses = async (opts?: {
        LEFT JOIN customers c ON c.id = q."customerId"
        LEFT JOIN dealers d ON d.id = e.dealer_id
        ${whereClause}
-      ORDER BY e.submitted_at DESC`,
+      ORDER BY e.submitted_at DESC
+      LIMIT :limit OFFSET :offset`,
     {
-      replacements: opts?.verification ? { verification: opts.verification } : {},
+      replacements,
       type: QueryTypes.SELECT
     }
   );
 
-  return rows.map((row) => {
+  const items = rows.map((row) => {
     const apiFields = buildDealerOfficeOtherExpenseApiFields(row);
     const dealerName = `${row.dealer_first_name || ''} ${row.dealer_last_name || ''}`.trim() || null;
     return {
@@ -376,4 +399,15 @@ export const listDealerOfficeOtherExpenses = async (opts?: {
       dealerName
     };
   });
+
+  return {
+    items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: limit > 0 ? Math.ceil(total / limit) : 0,
+      hasNext: page * limit < total
+    }
+  };
 };

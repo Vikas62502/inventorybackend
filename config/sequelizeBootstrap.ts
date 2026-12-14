@@ -28,6 +28,37 @@ const ensureBankFeesColumns = async (): Promise<void> => {
   }
 };
 
+/** §DO — PI Upload “Send to uploaded” without a file (QT + OO). */
+const ensurePiMarkedUploadedColumns = async (): Promise<void> => {
+  try {
+    await sequelize.query(
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS pi_marked_uploaded BOOLEAN NOT NULL DEFAULT false;'
+    );
+    await sequelize.query(
+      'ALTER TABLE office_outside_records ADD COLUMN IF NOT EXISTS pi_marked_uploaded BOOLEAN NOT NULL DEFAULT false;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure pi_marked_uploaded columns', { message });
+  }
+};
+
+/** §DP — IFSC as typed (loan/mix approve + file login); widen past VARCHAR(11). */
+const ensureIfscColumnsWide = async (): Promise<void> => {
+  const alterOne = async (col: string): Promise<void> => {
+    try {
+      await sequelize.query(`ALTER TABLE quotations ALTER COLUMN "${col}" TYPE VARCHAR(32);`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn(`Could not widen quotations.${col}`, { message });
+    }
+  };
+  await alterOne('bankIfsc');
+  await alterOne('fileBankIfsc');
+  await alterOne('bank_ifsc');
+  await alterOne('file_bank_ifsc');
+};
+
 /** Idempotent: Payment Management → Admin Installation release flags. */
 const ensureInstallationReleaseColumns = async (): Promise<void> => {
   try {
@@ -1122,6 +1153,8 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await sequelize.authenticate();
     await ensureQuotationProposalColumn();
     await ensureBankFeesColumns();
+    await ensurePiMarkedUploadedColumns();
+    await ensureIfscColumnsWide();
     await ensureInstallationReleaseColumns();
     await ensureProductUnitColumn();
     await ensureInstallationScheduledAtColumn();

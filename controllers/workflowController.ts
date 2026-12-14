@@ -425,9 +425,10 @@ const getWorkflowQueue = async (
           }))
         )
       : new Map<string, Record<string, unknown>>();
-    const stepOtpByQuotationId = await loadStepOtpVerificationsMap(
-      quotations.rows.map((q: any) => String(q.id))
-    );
+    // §CQ — skip OTP timeline on lean lists; detail GET still loads full timeline.
+    const stepOtpByQuotationId = includeMedia
+      ? await loadStepOtpVerificationsMap(quotations.rows.map((q: any) => String(q.id)))
+      : new Map();
     const siteAdditionByQuotationId = await loadSiteAdditionFieldsMap(
       quotations.rows.map((q: any) => String(q.id))
     );

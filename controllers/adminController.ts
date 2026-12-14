@@ -35,7 +35,11 @@ import {
 import { quotationCallingLeadApiFields } from '../utils/quotationAdditionalCreate';
 import { customerJourneyWorkflowApiFields } from '../utils/customerJourneyApi';
 import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
-import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
+import {
+  loadPiUploadFieldsMap,
+  piMarkedUploadedApiFields,
+  piUploadApiFields
+} from '../utils/accountPiUploads';
 import { buildSiteAdditionApiFields, loadSiteAdditionFields, loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
 import {
   buildDealerOfficeOtherExpenseApiFields,
@@ -286,7 +290,6 @@ const resolveDealerIdForInventoryUser = async (userId: string, username?: string
 };
 
 const APPROVAL_PAYMENT_TYPES = ['loan', 'cash', 'mix'] as const;
-const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 
 function normalizeApprovalPaymentType(raw: unknown): 'loan' | 'cash' | 'mix' | null {
   if (typeof raw !== 'string') return null;
@@ -294,10 +297,11 @@ function normalizeApprovalPaymentType(raw: unknown): 'loan' | 'cash' | 'mix' | n
   return (APPROVAL_PAYMENT_TYPES as readonly string[]).includes(v) ? (v as 'loan' | 'cash' | 'mix') : null;
 }
 
+/** Non-empty IFSC as typed (trim + strip spaces). Do not enforce ^[A-Z]{4}0[A-Z0-9]{6}$. §DP / FE §111 */
 function normalizeIfscValue(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const v = raw.trim().toUpperCase().replace(/\s/g, '');
-  return IFSC_REGEX.test(v) ? v : null;
+  const v = raw.trim().replace(/\s/g, '');
+  return v.length > 0 ? v : null;
 }
 
 function normalizeFileLoginStatus(
@@ -349,6 +353,8 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       accessUser
     );
 
+    // §DN — admin_quotations grant opens Admin Quotations (view-only filter below).
+    const hasAdminQuotationsGrant = canAccessSection(accessUser, 'admin_quotations');
     if (
       !isQuotationAdmin &&
       !isInventoryAdmin &&
@@ -356,6 +362,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       !hasWorkflowModuleAccess &&
       !hasAdminPanelAccess(req) &&
       !canAccessSection(accessUser, 'banking') &&
+      !hasAdminQuotationsGrant &&
       !isInventoryAgent &&
       !isQuotationDealer
     ) {
@@ -700,9 +707,18 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       )
     );
 
+    // §CQ lean lists: skip OTP timeline when includeMedia=false.
+    // §DO — always load PI URLs on approved lists (Uploaded tab / includeMedia=true).
+    // Keep site-addition / dealer-office-other (Accounts Expenses + cost of site).
+    const needListOtp = includeMedia;
+    const needListPi =
+      includeMedia ||
+      String(status || '')
+        .trim()
+        .toLowerCase() === 'approved';
     const [stepOtpByQuotationId, piByQuotationId, siteAdditionByQuotationId, dealerOfficeOtherByQuotationId] = await Promise.all([
-      loadStepOtpVerificationsMap(quotationIds),
-      loadPiUploadFieldsMap(quotationIds),
+      needListOtp ? loadStepOtpVerificationsMap(quotationIds) : Promise.resolve(new Map()),
+      needListPi ? loadPiUploadFieldsMap(quotationIds) : Promise.resolve(new Map()),
       loadSiteAdditionFieldsMap(quotationIds),
       loadDealerOfficeOtherExpenseFieldsMap(quotationIds)
     ]);
@@ -745,10 +761,19 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
         name: latestMeterDoc.name
       });
     }
-    const meterUrlMap = await resolveBrowsableMediaUrlMap(
-      [...meterRefByQuotationId.values()].map((entry) => entry.ref),
-      METER_DOC_PRESIGN_TTL_SECONDS
-    );
+    // §CQ — skip meter S3 when lean list; keep for metering ops + includeMedia (§AF).
+    const needMeterUrls =
+      includeMedia ||
+      operationalView === 'metering' ||
+      String(installationStatusQuery || '')
+        .toLowerCase()
+        .includes('meter');
+    const meterUrlMap = needMeterUrls
+      ? await resolveBrowsableMediaUrlMap(
+          [...meterRefByQuotationId.values()].map((entry) => entry.ref),
+          METER_DOC_PRESIGN_TTL_SECONDS
+        )
+      : new Map<string, string>();
 
     res.json({
       success: true,
@@ -870,6 +895,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
             ...quotationAdminMetadataFields(row),
             ...stepOtpVerificationApiFields(stepOtpByQuotationId.get(String(q.id))),
             ...(piByQuotationId.get(String(q.id)) || piUploadApiFields([])),
+            ...piMarkedUploadedApiFields(row as Record<string, unknown>),
             ...(siteAdditionByQuotationId.get(String(q.id)) || buildSiteAdditionApiFields({})),
             ...(dealerOfficeOtherByQuotationId.get(String(q.id)) || buildDealerOfficeOtherExpenseApiFields(null)),
             ...amountFields,
@@ -1187,7 +1213,7 @@ export const updateQuotationStatus = async (req: Request, res: Response): Promis
         if (!ifsc) {
           res.status(400).json({
             success: false,
-            error: { code: 'VAL_005', message: 'Valid 11-char bankIfsc required for loan/mix' }
+            error: { code: 'VAL_005', message: 'bankIfsc required for loan/mix' }
           });
           return;
         }
@@ -2243,7 +2269,7 @@ export const updateQuotationFileLogin = async (req: Request, res: Response): Pro
           success: false,
           error: {
             code: 'VAL_009',
-            message: 'Valid 11-char IFSC required for loan / cash + loan file login'
+            message: 'IFSC required for loan / cash + loan file login'
           }
         });
         return;
@@ -2465,6 +2491,9 @@ export const getAdminQuotationById = async (req: Request, res: Response): Promis
         ...(await loadStepOtpVerificationApiFields(String(quotation.id))),
         ...(await loadSiteAdditionFields(String(quotation.id))),
         ...(await loadDealerOfficeOtherExpenseFields(String(quotation.id))),
+        ...((await loadPiUploadFieldsMap([String(quotation.id)])).get(String(quotation.id)) ||
+          piUploadApiFields([])),
+        ...piMarkedUploadedApiFields(row as Record<string, unknown>),
         ...amountFields,
         ...loanCashFields,
         ...serializeSideRemainingApiFields({
@@ -2569,7 +2598,8 @@ export const getAllDealers = async (req: Request, res: Response): Promise<void> 
     }
 
     const page = parseInt(req.query.page as string) || 1;
-    const limit = Math.min(parseInt(req.query.limit as string) || 1000, 1000);
+    // §CQ — lean default (FE progressive pages); cap 1000.
+    const limit = Math.min(parseInt(req.query.limit as string) || 250, 1000);
     const search = req.query.search as string;
     const isActive = req.query.isActive as string;
     const includeInactiveRaw = String(
@@ -2605,7 +2635,8 @@ export const getAllDealers = async (req: Request, res: Response): Promise<void> 
     const accessKey = parseAccessQueryFromReq(req);
     const dealers = await Dealer.findAll({
       where,
-      attributes: { exclude: ['password'] },
+      // Skip KYC image blobs on directory list (§CQ lean projection).
+      attributes: { exclude: ['password', 'governmentIdImage'] },
       order: [['createdAt', 'DESC']]
     });
 
@@ -2617,18 +2648,44 @@ export const getAllDealers = async (req: Request, res: Response): Promise<void> 
     const eligible = filterByListAccess(mappedDealers, accessKey);
     const paged = paginateRows(eligible, page, limit);
 
-    const dealersWithStats = await Promise.all(
-      paged.rows.map(async (dealerData) => {
-        const quotationCount = await Quotation.count({ where: { dealerId: dealerData.id } });
-        const totalRevenue = await Quotation.sum('finalAmount', { where: { dealerId: dealerData.id } }) || 0;
+    const pageIds = paged.rows.map((d: { id: string }) => String(d.id)).filter(Boolean);
+    const statsByDealerId = new Map<string, { quotationCount: number; totalRevenue: number }>();
+    if (pageIds.length) {
+      const statsRows = (await Quotation.findAll({
+        attributes: [
+          'dealerId',
+          [fn('COUNT', col('id')), 'quotationCount'],
+          [fn('COALESCE', fn('SUM', col('finalAmount')), 0), 'totalRevenue']
+        ],
+        where: { dealerId: { [Op.in]: pageIds } },
+        group: ['dealerId'],
+        raw: true
+      })) as unknown as Array<{
+        dealerId: string;
+        quotationCount: string | number;
+        totalRevenue: string | number;
+      }>;
+      for (const row of statsRows) {
+        const id = String(row.dealerId || '');
+        if (!id) continue;
+        statsByDealerId.set(id, {
+          quotationCount: Number(row.quotationCount) || 0,
+          totalRevenue: Number(row.totalRevenue) || 0
+        });
+      }
+    }
 
-        return {
-          ...dealerData,
-          quotationCount,
-          totalRevenue: Number(totalRevenue)
-        };
-      })
-    );
+    const dealersWithStats = paged.rows.map((dealerData: { id: string }) => {
+      const stats = statsByDealerId.get(String(dealerData.id)) || {
+        quotationCount: 0,
+        totalRevenue: 0
+      };
+      return {
+        ...dealerData,
+        quotationCount: stats.quotationCount,
+        totalRevenue: stats.totalRevenue
+      };
+    });
 
     res.json({
       success: true,

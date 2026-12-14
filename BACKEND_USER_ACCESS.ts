@@ -47,6 +47,17 @@
  * =============================================================================
  */
 
+/**
+ * P0 — Zod for PUT `access` / `permissions` MUST allow every key below.
+ * Live error if missing: Invalid option … (Quotations / PI Upload vanish on refresh).
+ * HANDOFF §121 / REQUIRED §DN / FE §109
+ *
+ *   access: z.array(z.enum(ACCESS_KEYS)).min(1)
+ *   permissions: z.array(z.enum(ACCESS_KEYS)).min(1)
+ *
+ * Also persist + echo address.dashboardAccess and moduleFieldPermissions
+ * for admin_quotations / pi_upload (and other grant keys).
+ */
 export const ACCESS_KEYS = [
   "admin",
   "quotation",
@@ -59,6 +70,14 @@ export const ACCESS_KEYS = [
   "visitor",
   "visitor_reports",
   "calling_reports",
+  "admin_quotations",
+  "project_estimated_cost",
+  "pi_upload",
+  "customer_journey",
+  "customers",
+  "meta_lead_ads",
+  "catalog",
+  "subvendor",
 ] as const
 
 export type AccessKey = (typeof ACCESS_KEYS)[number]
@@ -76,15 +95,23 @@ const ACCESS_TO_ROLE: Record<AccessKey, string> = {
   final_confirmation: "baldev",
   hr: "hr",
   visitor: "visitor",
-  // §AW — reports are grants, not a primary role
+  // §AW / §DN — grants, not a primary role
   visitor_reports: "dealer",
   calling_reports: "dealer",
+  admin_quotations: "dealer",
+  project_estimated_cost: "dealer",
+  pi_upload: "dealer",
+  customer_journey: "dealer",
+  customers: "dealer",
+  meta_lead_ads: "dealer",
+  catalog: "dealer",
+  subvendor: "dealer",
 }
 
 const PRIMARY_PRIORITY: AccessKey[] = [
   "admin",
   "accounts",
-  // banking is intentionally omitted — grant only, keeps account-management role
+  // banking / admin_quotations / pi_upload intentionally omitted — grant only
   "installation",
   "metering",
   "final_confirmation",
@@ -93,7 +120,19 @@ const PRIMARY_PRIORITY: AccessKey[] = [
   "quotation",
 ]
 
-const REPORT_ACCESS_KEYS = new Set(["visitor_reports", "calling_reports"])
+const GRANT_ONLY_ACCESS_KEYS = new Set([
+  "visitor_reports",
+  "calling_reports",
+  "banking",
+  "admin_quotations",
+  "project_estimated_cost",
+  "pi_upload",
+  "customer_journey",
+  "customers",
+  "meta_lead_ads",
+  "catalog",
+  "subvendor",
+])
 
 /** Normalize FE / DB values into canonical access keys. */
 export function normalizeAccess(raw: unknown): AccessKey[] {
@@ -137,7 +176,7 @@ export function accessFromRole(role?: string | null): AccessKey[] {
 }
 
 export function primaryRoleFromAccess(access: AccessKey[]): string {
-  const list = normalizeAccess(access).filter((k) => !REPORT_ACCESS_KEYS.has(k))
+  const list = normalizeAccess(access).filter((k) => !GRANT_ONLY_ACCESS_KEYS.has(k))
   for (const key of PRIMARY_PRIORITY) {
     if (list.includes(key)) return ACCESS_TO_ROLE[key]
   }

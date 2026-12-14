@@ -8,20 +8,20 @@ const router: Router = express.Router();
 
 const authorizeAccountManagementPayments = (req: Request, res: Response, next: NextFunction): void => {
   const role = req.user?.role;
+  const accessLike = {
+    role: req.user?.role ?? req.dealer?.role,
+    access: (req.user as any)?.access ?? (req.dealer as any)?.access,
+    username: req.user?.username ?? req.dealer?.username
+  };
   const allowed =
     role === 'account-management' ||
     role === 'admin' ||
     role === 'super-admin' ||
     role === 'super-admin-manager' ||
     hasAdminPanelAccess(req) ||
-    canAccessSection(
-      {
-        role: req.user?.role ?? req.dealer?.role,
-        access: (req.user as any)?.access ?? (req.dealer as any)?.access,
-        username: req.user?.username ?? req.dealer?.username
-      },
-      'accounts'
-    );
+    canAccessSection(accessLike, 'accounts') ||
+    // §DN — PI Upload tab queue without full Accounts grant
+    canAccessSection(accessLike, 'pi_upload');
   if (!allowed) {
     res.status(403).json({
       success: false,

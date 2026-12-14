@@ -7,6 +7,7 @@ import { normalizeDealerAddress, stripFlatAddressFields } from './userAddress';
 
 export { normalizeDealerAddress } from './userAddress';
 
+/** §DN / FE §109 — every Admin Users checkbox key (Zod + normalizeAccess). */
 export const ACCESS_KEYS = [
   'admin',
   'quotation',
@@ -18,7 +19,15 @@ export const ACCESS_KEYS = [
   'hr',
   'visitor',
   'visitor_reports',
-  'calling_reports'
+  'calling_reports',
+  'admin_quotations',
+  'project_estimated_cost',
+  'pi_upload',
+  'customer_journey',
+  'customers',
+  'meta_lead_ads',
+  'catalog',
+  'subvendor'
 ] as const;
 
 export type AccessKey = (typeof ACCESS_KEYS)[number];
@@ -36,12 +45,20 @@ const ACCESS_TO_ROLE: Record<AccessKey, string> = {
   final_confirmation: 'baldev',
   hr: 'hr',
   visitor: 'visitor',
-  // §AW — reports are grants, never a primary role
+  // §AW / §DN — dashboard grants, never a primary role
   visitor_reports: 'dealer',
-  calling_reports: 'dealer'
+  calling_reports: 'dealer',
+  admin_quotations: 'dealer',
+  project_estimated_cost: 'dealer',
+  pi_upload: 'dealer',
+  customer_journey: 'dealer',
+  customers: 'dealer',
+  meta_lead_ads: 'dealer',
+  catalog: 'dealer',
+  subvendor: 'dealer'
 };
 
-/** Role-driving keys only — visitor_reports / calling_reports / banking never pick primary role. */
+/** Role-driving keys only — grants never pick primary role. */
 const PRIMARY_PRIORITY: AccessKey[] = [
   'admin',
   'accounts',
@@ -53,7 +70,20 @@ const PRIMARY_PRIORITY: AccessKey[] = [
   'quotation'
 ];
 
-const REPORT_ACCESS_KEYS = new Set<AccessKey>(['visitor_reports', 'calling_reports']);
+/** Grants that must not become primaryRoleFromAccess. */
+const GRANT_ONLY_ACCESS_KEYS = new Set<AccessKey>([
+  'visitor_reports',
+  'calling_reports',
+  'banking',
+  'admin_quotations',
+  'project_estimated_cost',
+  'pi_upload',
+  'customer_journey',
+  'customers',
+  'meta_lead_ads',
+  'catalog',
+  'subvendor'
+]);
 
 /** Normalize FE / DB values into canonical access keys. */
 export const normalizeAccess = (raw: unknown): AccessKey[] => {
@@ -98,6 +128,16 @@ export const normalizeAccess = (raw: unknown): AccessKey[] => {
     if (key === 'calling_report' || key === 'callingreports' || key === 'calling_reports_tab') {
       key = 'calling_reports';
     }
+    if (key === 'admin_quotation' || key === 'quotations_tab' || key === 'adminquotations') {
+      key = 'admin_quotations';
+    }
+    if (key === 'pi' || key === 'piupload' || key === 'pi_uploads') key = 'pi_upload';
+    if (key === 'project_cost' || key === 'estimated_cost' || key === 'projectestimatedcost') {
+      key = 'project_estimated_cost';
+    }
+    if (key === 'customerjourney' || key === 'journey') key = 'customer_journey';
+    if (key === 'meta' || key === 'meta_ads' || key === 'metaleadads') key = 'meta_lead_ads';
+    if (key === 'subvendors' || key === 'vendor' || key === 'vendors') key = 'subvendor';
     if (!ACCESS_SET.has(key) || seen.has(key)) continue;
     seen.add(key);
     out.push(key as AccessKey);
@@ -128,11 +168,26 @@ export const accessFromRole = (role?: string | null): AccessKey[] => {
 };
 
 export const primaryRoleFromAccess = (access: AccessKey[]): string => {
-  const list = normalizeAccess(access).filter((key) => !REPORT_ACCESS_KEYS.has(key));
+  const list = normalizeAccess(access).filter((key) => !GRANT_ONLY_ACCESS_KEYS.has(key));
   for (const key of PRIMARY_PRIORITY) {
     if (list.includes(key)) return ACCESS_TO_ROLE[key];
   }
   return 'account-management';
+};
+
+/** FE dual-write: full checkbox list on address.dashboardAccess (§DN). */
+export const extractDashboardAccessFromBody = (body: Record<string, unknown>): unknown => {
+  const nested =
+    body.address && typeof body.address === 'object' && !Array.isArray(body.address)
+      ? (body.address as Record<string, unknown>)
+      : null;
+  if (nested && (nested.dashboardAccess !== undefined || nested.dashboard_access !== undefined)) {
+    return nested.dashboardAccess ?? nested.dashboard_access;
+  }
+  if (body.dashboardAccess !== undefined || body.dashboard_access !== undefined) {
+    return body.dashboardAccess ?? body.dashboard_access;
+  }
+  return undefined;
 };
 
 export const resolveAccess = (userLike: {
@@ -172,8 +227,17 @@ export const parseAccessFromBody = (body: Record<string, unknown>): {
   error?: string;
 } => {
   const raw = body.access ?? body.permissions;
-  if (raw === undefined) return {};
-  const parsed = normalizeAccess(raw);
+  const fromDashboard = extractDashboardAccessFromBody(body);
+  if (raw === undefined && fromDashboard === undefined) return {};
+  const fromAccess = normalizeAccess(raw);
+  const fromDash = normalizeAccess(fromDashboard);
+  const seen = new Set<string>();
+  const parsed: AccessKey[] = [];
+  for (const key of [...fromAccess, ...fromDash]) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parsed.push(key);
+  }
   if (!parsed.length) {
     return { error: 'access must be a non-empty array of known dashboard keys' };
   }
@@ -223,6 +287,18 @@ export const publicUserAccessFields = (userLike: {
   };
 };
 
+const addressWithDashboardAccess = (
+  row: Record<string, unknown>,
+  access: AccessKey[]
+): Record<string, unknown> => {
+  const base = normalizeDealerAddress(row) as Record<string, unknown>;
+  return {
+    ...base,
+    dashboardAccess: access,
+    dashboard_access: access
+  };
+};
+
 export const publicDealerForApi = (dealer: Record<string, unknown>) => {
   const access = resolveAccess({
     role: (dealer.role as string) || 'dealer',
@@ -234,7 +310,7 @@ export const publicDealerForApi = (dealer: Record<string, unknown>) => {
   return {
     ...cleaned,
     role: dealer.role || 'dealer',
-    address: normalizeDealerAddress(dealer),
+    address: addressWithDashboardAccess(dealer, access),
     access,
     permissions: access,
     ...workflowPermissionFieldsForApi(dealer)
@@ -258,7 +334,7 @@ export const publicAccountManagerForApi = (row: Record<string, unknown>) => {
     governmentIdType: row.governmentIdType ?? null,
     governmentIdNumber: row.governmentIdNumber ?? null,
     employeeId: row.employeeId ?? null,
-    address: normalizeDealerAddress(row),
+    address: addressWithDashboardAccess(row, access),
     access,
     permissions: access,
     ...workflowPermissionFieldsForApi(row)

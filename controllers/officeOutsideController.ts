@@ -1010,6 +1010,7 @@ export const uploadOfficeOutsidePi = async (req: Request, res: Response): Promis
 
     const piUploadUrls = await resolveBrowsableMediaUrls(nextKeys);
     const piUploadUrl = piUploadUrls[0] ?? null;
+    await row.reload({ include: recordInclude });
     const record = await recordPayload(row);
     const piFields = officeOutsidePiApiFields(piUploadUrls);
     // Prefer freshly resolved URLs (recordPayload also resolves; keep response explicit).
@@ -1018,7 +1019,9 @@ export const uploadOfficeOutsidePi = async (req: Request, res: Response): Promis
       piUploadUrl,
       pi_upload_url: piUploadUrl,
       piUploadUrls,
-      pi_upload_urls: piUploadUrls
+      pi_upload_urls: piUploadUrls,
+      piMarkedUploaded: Boolean((row as any).piMarkedUploaded),
+      pi_marked_uploaded: Boolean((row as any).piMarkedUploaded)
     };
 
     res.json({

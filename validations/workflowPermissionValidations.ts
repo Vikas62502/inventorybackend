@@ -41,7 +41,21 @@ export const moduleFieldPermissionsSchema = z
     visitor_reports: modulePermissionRuleSchema.optional(),
     visitorReports: modulePermissionRuleSchema.optional(),
     calling_reports: modulePermissionRuleSchema.optional(),
-    callingReports: modulePermissionRuleSchema.optional()
+    callingReports: modulePermissionRuleSchema.optional(),
+    // §DN — Quotations / PI Upload (+ other Admin checkboxes)
+    admin_quotations: modulePermissionRuleSchema.optional(),
+    adminQuotations: modulePermissionRuleSchema.optional(),
+    pi_upload: modulePermissionRuleSchema.optional(),
+    piUpload: modulePermissionRuleSchema.optional(),
+    project_estimated_cost: modulePermissionRuleSchema.optional(),
+    projectEstimatedCost: modulePermissionRuleSchema.optional(),
+    customer_journey: modulePermissionRuleSchema.optional(),
+    customerJourney: modulePermissionRuleSchema.optional(),
+    customers: modulePermissionRuleSchema.optional(),
+    meta_lead_ads: modulePermissionRuleSchema.optional(),
+    metaLeadAds: modulePermissionRuleSchema.optional(),
+    catalog: modulePermissionRuleSchema.optional(),
+    subvendor: modulePermissionRuleSchema.optional()
   })
   .passthrough()
   .optional();

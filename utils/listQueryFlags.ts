@@ -2,6 +2,12 @@
  * List GET fast-path flags (§86 / §CQ · §69 / §BW).
  * FE always sends includeMedia=false&includeVisits=false on list endpoints.
  * Detail GET by id must NOT use stripHeavyListFields.
+ *
+ * Lean list enrichment (Dec 14 2026):
+ * - Skip step-OTP timeline + PI S3 on admin lists when includeMedia=false
+ * - Skip meter S3 except metering ops / includeMedia
+ * - Accounts lists still load PI (Manage) + site-addition / dealer-office-other
+ * - Default list page size 250; dealers directory batches COUNT/SUM in one query
  */
 
 const FALSEY = new Set(['false', '0', 'no', 'off']);

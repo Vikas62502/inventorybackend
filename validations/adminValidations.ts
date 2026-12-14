@@ -235,8 +235,11 @@ export const createVisitorSchema = z.object({
       street_address: z.string().optional(),
       city: z.string().optional(),
       state: z.string().optional(),
-      pincode: z.string().optional()
+      pincode: z.string().optional(),
+      dashboardAccess: z.array(z.string()).optional(),
+      dashboard_access: z.array(z.string()).optional()
     })
+    .passthrough()
     .optional(),
   address_street: z.string().optional(),
   address_city: z.string().optional(),
@@ -277,8 +280,11 @@ export const updateVisitorSchema = z.object({
       street_address: z.string().optional(),
       city: z.string().optional(),
       state: z.string().optional(),
-      pincode: z.string().optional()
+      pincode: z.string().optional(),
+      dashboardAccess: z.array(z.string()).optional(),
+      dashboard_access: z.array(z.string()).optional()
     })
+    .passthrough()
     .optional(),
   address_street: z.string().optional(),
   address_city: z.string().optional(),

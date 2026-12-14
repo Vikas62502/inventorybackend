@@ -210,14 +210,24 @@ export const listDealerOfficeOtherExpensesForAccounts = async (req: Request, res
     const verification = (OTHER_EXPENSE_VERIFICATION as readonly string[]).includes(vRaw)
       ? (vRaw as OtherExpenseVerification)
       : undefined;
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(
+      Math.max(parseInt(String(req.query.limit || '250'), 10) || 250, 1),
+      1000
+    );
 
-    const items = await listDealerOfficeOtherExpenses({ verification });
+    const { items, pagination } = await listDealerOfficeOtherExpenses({
+      verification,
+      page,
+      limit
+    });
     res.json({
       success: true,
       data: {
         items,
         records: items,
-        total: items.length
+        total: pagination.total,
+        pagination
       }
     });
   } catch (error) {

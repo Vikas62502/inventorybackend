@@ -274,7 +274,7 @@ router.get(
 );
 
 /** §BX — Office Outside (admin or accounts JWT). Retrieve must not sit behind admin-only. */
-const authorizeAdminOrAccounts = requireAnyAccess(['admin', 'accounts']);
+const authorizeAdminOrAccounts = requireAnyAccess(['admin', 'accounts', 'pi_upload']);
 router.get('/office-outside/ledger', authorizeAdminOrAccounts, listOfficeOutsideLedger);
 router.get('/office-outside/ledger/:id', authorizeAdminOrAccounts, getOfficeOutsideLedger);
 router.patch('/office-outside/ledger/:id', authorizeAdminOrAccounts, updateOfficeOutsideLedger);

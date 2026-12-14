@@ -58,6 +58,12 @@ export const publicStaffProfileFields = (row: Record<string, unknown>) => {
     permissions: row.permissions,
     username: row.username as string
   });
+  const address = {
+    ...nestedAddressFromRow(row),
+    // §DN — echo checkbox list on address for SPA dual-read
+    dashboardAccess: access,
+    dashboard_access: access
+  };
   return {
     gender: row.gender ?? null,
     dateOfBirth: row.dateOfBirth ?? null,
@@ -66,7 +72,7 @@ export const publicStaffProfileFields = (row: Record<string, unknown>) => {
     governmentIdType: row.governmentIdType ?? null,
     governmentIdNumber: row.governmentIdNumber ?? null,
     employeeId: row.employeeId ?? null,
-    address: nestedAddressFromRow(row),
+    address,
     access,
     permissions: access,
     ...workflowPermissionFieldsForApi(row)

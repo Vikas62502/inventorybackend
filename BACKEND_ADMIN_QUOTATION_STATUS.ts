@@ -23,7 +23,7 @@
  *   - For loan: persist loanAmount; clear cashAmount
  *   - For cash: clear loanAmount / cashAmount
  *   - Echo loanAmount / cashAmount / paymentType on GET list + detail
- *   - For "loan" or "mix", frontend requires bankName + bankIfsc (11-char IFSC)
+ *   - For "loan" or "mix", frontend requires bankName + bankIfsc (any non-empty code; do not enforce 4 letters + 0 + 6)
  *   - Optional subsidyChequeDetails (text) when payment is "cash" or "mix"
  *
  *   On every status change, append to statusHistory: [{ status, at }, ...] (ISO timestamps).
@@ -36,7 +36,7 @@
  *     { fileLoginStatus: "already_login"|"login_now", filePaymentType: "loan"|"cash"|"mix",
  *       fileBankName?, fileBankIfsc?, bankName?, bankIfsc?, fileSubsidyChequeDetails? }
  *   - Frontend may duplicate bank as bankName/bankIfsc and fileBankName/fileBankIfsc; persist file* columns.
- *   - For loan/mix: require bank + IFSC (same rules as approval).
+ *   - For loan/mix: require bank + non-empty IFSC. Do not reject codes that fail ^[A-Z]{4}0[A-Z0-9]{6}$ (e.g. BARBOBEGASX). HANDOFF §111 / REQUIRED §DP.
  *   - On successful save (not reset): set fileLoginAt = now (ISO).
  *
  *   GET /quotations?status=approved&limit=1000   (Account Management list)
@@ -92,7 +92,6 @@
  */
 
 const PAYMENT_TYPES = ["loan", "cash", "mix"]
-const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/
 
 /** Loan / mix: required INR > 0. Missing / 0 / invalid → null. */
 export function parseApproveProposalAmount(raw) {
@@ -157,10 +156,11 @@ function resolveApproveLoanCashAmounts({ paymentType, loanAmountRaw, cashAmountR
   return { ok: true, loanAmount: loan, cashAmount: cash }
 }
 
+/** Non-empty IFSC as typed. Do not enforce ^[A-Z]{4}0[A-Z0-9]{6}$. §DP / FE §111 */
 function normalizeIfsc(raw) {
   if (typeof raw !== "string") return null
-  const v = raw.trim().toUpperCase().replace(/\s/g, "")
-  return IFSC_REGEX.test(v) ? v : null
+  const v = raw.trim().replace(/\s/g, "")
+  return v.length > 0 ? v : null
 }
 
 function readStatusHistory(row) {
@@ -198,12 +198,12 @@ function normalizeFileLoginStatus(raw) {
  *
  * PostgreSQL:
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS bank_name VARCHAR(255);
- *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(11);
+ *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(32);
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS subsidy_cheque_details TEXT;
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS file_login_status VARCHAR(32);
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS file_payment_type VARCHAR(16);
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS file_bank_name VARCHAR(255);
- *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS file_bank_ifsc VARCHAR(11);
+ *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS file_bank_ifsc VARCHAR(32);
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS file_subsidy_cheque_details TEXT;
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS file_login_at TIMESTAMPTZ;
  *   ALTER TABLE quotations ADD COLUMN IF NOT EXISTS status_approved_at TIMESTAMPTZ;
@@ -218,12 +218,12 @@ function normalizeFileLoginStatus(raw) {
  *
  * MySQL:
  *   ALTER TABLE quotations ADD COLUMN bank_name VARCHAR(255) NULL;
- *   ALTER TABLE quotations ADD COLUMN bank_ifsc VARCHAR(11) NULL;
+ *   ALTER TABLE quotations ADD COLUMN bank_ifsc VARCHAR(32) NULL;
  *   ALTER TABLE quotations ADD COLUMN subsidy_cheque_details TEXT NULL;
  *   ALTER TABLE quotations ADD COLUMN file_login_status VARCHAR(32) NULL;
  *   ALTER TABLE quotations ADD COLUMN file_payment_type VARCHAR(16) NULL;
  *   ALTER TABLE quotations ADD COLUMN file_bank_name VARCHAR(255) NULL;
- *   ALTER TABLE quotations ADD COLUMN file_bank_ifsc VARCHAR(11) NULL;
+ *   ALTER TABLE quotations ADD COLUMN file_bank_ifsc VARCHAR(32) NULL;
  *   ALTER TABLE quotations ADD COLUMN file_subsidy_cheque_details TEXT NULL;
  *   ALTER TABLE quotations ADD COLUMN file_login_at DATETIME(3) NULL;
  *   ALTER TABLE quotations ADD COLUMN status_approved_at DATETIME(3) NULL;
@@ -236,7 +236,7 @@ function normalizeFileLoginStatus(raw) {
  *
  * Sequelize model (example):
  *   bankName: { type: DataTypes.STRING(255), allowNull: true, field: 'bank_name' },
- *   bankIfsc: { type: DataTypes.STRING(11), allowNull: true, field: 'bank_ifsc' },
+ *   bankIfsc: { type: DataTypes.STRING(32), allowNull: true, field: 'bank_ifsc' },
  *   paymentMode: { type: DataTypes.STRING(20), allowNull: true, field: 'payment_mode' },
  *   loanAmount: { type: DataTypes.DECIMAL(14, 2), allowNull: true, field: 'loan_amount' },
  *   cashAmount: { type: DataTypes.DECIMAL(14, 2), allowNull: true, field: 'cash_amount' },
@@ -245,7 +245,7 @@ function normalizeFileLoginStatus(raw) {
  *   fileLoginStatus: { type: DataTypes.STRING(32), allowNull: true, field: 'file_login_status' },
  *   filePaymentType: { type: DataTypes.STRING(16), allowNull: true, field: 'file_payment_type' },
  *   fileBankName: { type: DataTypes.STRING(255), allowNull: true, field: 'file_bank_name' },
- *   fileBankIfsc: { type: DataTypes.STRING(11), allowNull: true, field: 'file_bank_ifsc' },
+ *   fileBankIfsc: { type: DataTypes.STRING(32), allowNull: true, field: 'file_bank_ifsc' },
  *   fileSubsidyChequeDetails: { type: DataTypes.TEXT, allowNull: true, field: 'file_subsidy_cheque_details' },
  *   fileLoginAt: { type: DataTypes.DATE, allowNull: true, field: 'file_login_at' },
  *   statusApprovedAt: { type: DataTypes.DATE, allowNull: true, field: 'status_approved_at' },
@@ -362,7 +362,7 @@ export async function patchAdminQuotationStatus(req, res) {
         if (!ifsc) {
           res.status(400).json({
             success: false,
-            error: { code: "VAL_005", message: "Valid 11-char bankIfsc required for loan/mix" },
+            error: { code: "VAL_005", message: "bankIfsc required for loan/mix" },
           })
           return
         }
@@ -525,7 +525,7 @@ export async function patchAdminQuotationFileLogin(req, res) {
       if (!ifsc) {
         res.status(400).json({
           success: false,
-          error: { code: "VAL_009", message: "Valid 11-char IFSC required for loan / cash + loan file login" },
+          error: { code: "VAL_009", message: "IFSC required for loan / cash + loan file login" },
         })
         return
       }

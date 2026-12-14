@@ -18,6 +18,25 @@ export const piUploadApiFields = (urls: string[]) => {
   };
 };
 
+/** §DO — Send to uploaded / Move back (no file). Default false. */
+export const parsePiMarkedUploaded = (raw: unknown): boolean | undefined => {
+  if (raw === undefined) return undefined;
+  if (raw === null || raw === '') return false;
+  if (typeof raw === 'boolean') return raw;
+  const s = String(raw).trim().toLowerCase();
+  if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+  if (s === 'false' || s === '0' || s === 'no' || s === 'off') return false;
+  return Boolean(raw);
+};
+
+export const piMarkedUploadedApiFields = (row: Record<string, unknown> | null | undefined) => {
+  const marked = Boolean(row?.piMarkedUploaded ?? row?.pi_marked_uploaded);
+  return {
+    piMarkedUploaded: marked,
+    pi_marked_uploaded: marked
+  };
+};
+
 /** One query + one presign pass for a page of quotations. Never throws. */
 export const loadPiUploadFieldsMap = async (
   quotationIds: Array<string | number>

@@ -37,6 +37,8 @@ interface QuotationAttributes {
   siteCost?: number | null;
   /** Bank fees (loan / cash+loan). Cash always 0. Never added to paid. */
   bankFees?: number | null;
+  /** §DO — PI Upload “Send to uploaded” without a file. */
+  piMarkedUploaded?: boolean;
   bankName?: string | null;
   bankIfsc?: string | null;
   subsidyChequeDetails?: string | null;
@@ -208,6 +210,7 @@ class Quotation extends Model<QuotationAttributes, QuotationCreationAttributes> 
   public proposal!: number | null;
   public siteCost!: number | null;
   public bankFees!: number | null;
+  public piMarkedUploaded!: boolean;
   public bankName!: string | null;
   public bankIfsc!: string | null;
   public subsidyChequeDetails!: string | null;
@@ -454,12 +457,18 @@ Quotation.init(
       defaultValue: 0,
       field: 'bank_fees'
     },
+    piMarkedUploaded: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      field: 'pi_marked_uploaded'
+    },
     bankName: {
       type: DataTypes.STRING(255),
       allowNull: true
     },
     bankIfsc: {
-      type: DataTypes.STRING(11),
+      type: DataTypes.STRING(32),
       allowNull: true
     },
     subsidyChequeDetails: {
@@ -479,7 +488,7 @@ Quotation.init(
       allowNull: true
     },
     fileBankIfsc: {
-      type: DataTypes.STRING(11),
+      type: DataTypes.STRING(32),
       allowNull: true
     },
     fileSubsidyChequeDetails: {

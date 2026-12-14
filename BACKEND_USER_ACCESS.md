@@ -26,7 +26,7 @@ Admin manages **all login users** in one **Users** tab:
 
 One login (`POST /auth/login`). User only sees dashboards in their `access[]`.
 
-Until backend ships, FE keeps `localStorage.userAccessOverrides` (browser-only).
+**§DN / FE §109 (Dec 14 2026):** Zod `ACCESS_KEYS` must include `admin_quotations` and `pi_upload` (and every other checkbox). Persist + echo that array on list/login. Also store/echo `address.dashboardAccess` and `moduleFieldPermissions.admin_quotations` / `.pi_upload`. Do not 400 Update User for those keys.
 
 ---
 

@@ -179,6 +179,15 @@ export const officeOutsidePiApiFields = (urls: string[]) => {
   };
 };
 
+/** §DO — Send to uploaded flag on OO records. */
+export const officeOutsidePiMarkedUploadedFields = (row: Record<string, unknown> | null | undefined) => {
+  const marked = Boolean(row?.piMarkedUploaded ?? row?.pi_marked_uploaded);
+  return {
+    piMarkedUploaded: marked,
+    pi_marked_uploaded: marked
+  };
+};
+
 /** Presign stored keys → browsable https URLs. Never throws. */
 export const resolveOfficeOutsidePiFields = async (
   keys: string[]
@@ -240,6 +249,8 @@ export type OfficeOutsideRecordPatch = {
   notes?: string;
   slipItems?: unknown[];
   slipNotes?: string;
+  /** §DO — Send to uploaded / Move back (does not clear piUploadUrls). */
+  piMarkedUploaded?: boolean;
   /** PATCH fallback for retrieve: `{ sentToAccountsAt: null }` (clears both hops). */
   sentToAccountsAt?: null;
   /** Accounts revert of Send to Outside: `{ sentToOutsideAt: null }` (keep accounts timestamp). */
@@ -314,6 +325,16 @@ export const parseOfficeOutsideRecordPatch = (
 
   const slipNotes = pick(body, 'slipNotes', 'slip_notes');
   if (slipNotes !== undefined) out.slipNotes = str(slipNotes);
+
+  const piMarked = pick(body, 'piMarkedUploaded', 'pi_marked_uploaded');
+  if (piMarked !== undefined) {
+    if (piMarked === null || piMarked === '') out.piMarkedUploaded = false;
+    else if (typeof piMarked === 'boolean') out.piMarkedUploaded = piMarked;
+    else {
+      const s = String(piMarked).trim().toLowerCase();
+      out.piMarkedUploaded = s === 'true' || s === '1' || s === 'yes' || s === 'on';
+    }
+  }
 
   const sentAt = pick(body, 'sentToAccountsAt', 'sent_to_accounts_at');
   if (sentAt !== undefined && (sentAt === null || sentAt === '' || sentAt === false)) {
@@ -559,6 +580,7 @@ export const publicOfficeOutsideRecord = (row: RowLike) => {
     notes: row.notes || '',
     // §DB — filled with browsable URLs by recordPayload / list (keys live on the row).
     ...officeOutsidePiApiFields([]),
+    ...officeOutsidePiMarkedUploadedFields(row),
     createdAt,
     created_at: createdAt,
     updatedAt,

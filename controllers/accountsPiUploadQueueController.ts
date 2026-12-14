@@ -8,8 +8,13 @@ import {
   Subvendor
 } from '../models/index-quotation';
 import { logError } from '../utils/loggerHelper';
-import { loadPiUploadFieldsMap, piUploadApiFields } from '../utils/accountPiUploads';
 import {
+  loadPiUploadFieldsMap,
+  piMarkedUploadedApiFields,
+  piUploadApiFields
+} from '../utils/accountPiUploads';
+import {
+  officeOutsidePiMarkedUploadedFields,
   parseOfficeOutsidePiKeys,
   resolveOfficeOutsidePiFields
 } from '../utils/officeOutsideApi';
@@ -171,6 +176,7 @@ export const getAccountsPiUploadQueue = async (req: Request, res: Response): Pro
         installationReadyForInstaller: ready,
         installation_ready_for_installer: ready,
         ...pi,
+        ...piMarkedUploadedApiFields(q as unknown as Record<string, unknown>),
         updatedAt: q.updatedAt ? new Date(q.updatedAt).toISOString() : null,
         updated_at: q.updatedAt ? new Date(q.updatedAt).toISOString() : null
       } as QueueRow;
@@ -210,6 +216,7 @@ export const getAccountsPiUploadQueue = async (req: Request, res: Response): Pro
           sentToOutsideAt: sentAt,
           sent_to_outside_at: sentAt,
           ...pi,
+          ...officeOutsidePiMarkedUploadedFields(plain),
           updatedAt: plain.updatedAt ? new Date(plain.updatedAt).toISOString() : null,
           updated_at: plain.updatedAt ? new Date(plain.updatedAt).toISOString() : null
         } as QueueRow;

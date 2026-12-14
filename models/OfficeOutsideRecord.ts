@@ -31,6 +31,8 @@ interface OfficeOutsideRecordAttributes {
   /** §DB — Accounts PI object keys (presigned on read). */
   piUploadUrls: string[];
   piUploadUrl: string | null;
+  /** §DO — Send to uploaded without a file. */
+  piMarkedUploaded: boolean;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt?: Date;
@@ -63,6 +65,7 @@ interface OfficeOutsideRecordCreationAttributes
     | 'notes'
     | 'piUploadUrls'
     | 'piUploadUrl'
+    | 'piMarkedUploaded'
     | 'createdBy'
     | 'updatedBy'
     | 'createdAt'
@@ -96,6 +99,7 @@ class OfficeOutsideRecord
   public notes!: string;
   public piUploadUrls!: string[];
   public piUploadUrl!: string | null;
+  public piMarkedUploaded!: boolean;
   public createdBy!: string | null;
   public updatedBy!: string | null;
   public readonly createdAt!: Date;
@@ -194,6 +198,12 @@ OfficeOutsideRecord.init(
       field: 'pi_upload_urls'
     },
     piUploadUrl: { type: DataTypes.TEXT, allowNull: true, field: 'pi_upload_url' },
+    piMarkedUploaded: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      field: 'pi_marked_uploaded'
+    },
     createdBy: { type: DataTypes.STRING(50), allowNull: true, field: 'created_by' },
     updatedBy: { type: DataTypes.STRING(50), allowNull: true, field: 'updated_by' }
   },

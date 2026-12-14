@@ -17,8 +17,12 @@ const addressUpdateSchema = z
     street_address: z.string().optional(),
     city: z.string().optional(),
     state: z.string().optional(),
-    pincode: z.string().optional()
+    pincode: z.string().optional(),
+    /** §DN — full checkbox list dual-write; do not strip. */
+    dashboardAccess: z.array(z.string()).optional(),
+    dashboard_access: z.array(z.string()).optional()
   })
+  .passthrough()
   .optional();
 
 /** Flat address keys accepted alongside nested `address` (§AS). */
