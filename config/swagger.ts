@@ -78,6 +78,88 @@ const swaggerDefinition = {
           }
         }
       },
+      DeepcallPushReport: {
+        type: 'object',
+        required: ['callId'],
+        description: 'Deepcall (Sarv) Push Report Webhook JSON body',
+        properties: {
+          callId: { type: 'string', example: 'knk1qft1161857267828372659' },
+          callStatus: {
+            type: 'integer',
+            description: '3 Both Answered … see Sarv docs',
+            example: 3
+          },
+          cType: {
+            type: 'string',
+            enum: ['IBD', 'OBD', 'CTC', 'QC', 'BRD', 'POOL', 'MASK', 'FLASH'],
+            example: 'QC'
+          },
+          DID: { type: 'string', nullable: true },
+          did: { type: 'string', nullable: true },
+          campId: { type: 'integer', example: -1 },
+          ivrSTime: { type: 'string', example: '2021-04-16 17:00:50' },
+          ivrETime: { type: 'string', example: '2021-04-16 17:04:45' },
+          ivrDuration: { type: 'integer', example: 235 },
+          userId: { type: 'string', example: '87164080' },
+          cNumber: { type: 'string', nullable: true, example: '919000012345' },
+          masterNumCTC: { type: 'string', nullable: true },
+          masterAgent: { type: 'integer', example: 136 },
+          masterAgentNumber: { type: 'string', nullable: true },
+          masterGroupId: { type: 'integer' },
+          firstAttended: {
+            type: 'string',
+            nullable: true,
+            enum: ['customer', 'agent', 'from', null]
+          },
+          firstAnswerTime: { type: 'string' },
+          lastHangupTime: { type: 'string' },
+          lastFirstDuration: { type: 'integer', example: 247 },
+          talkDuration: { type: 'integer', example: 235 },
+          custAnswerSTime: { type: 'string' },
+          custAnswerETime: { type: 'string' },
+          custAnswerDuration: { type: 'integer' },
+          agentOnCallDuration: { type: 'integer' },
+          totalHoldDuration: { type: 'integer' },
+          forward: { oneOf: [{ type: 'boolean' }, { type: 'string' }] },
+          ivrExecuteFlow: { type: 'string', example: '#2,#3,#1,HANGUP' },
+          HangupBySourceDetected: { type: 'integer' },
+          ivrIdArr: { type: 'array', items: { type: 'integer' } },
+          totalCreditsUsed: {
+            type: 'object',
+            properties: {
+              freeHit: { type: 'integer' },
+              paidHit: { type: 'integer' },
+              amount: { type: 'number' }
+            }
+          },
+          aH: { type: 'array', items: { type: 'integer' } },
+          aAnsH: { type: 'array', items: { type: 'integer' } },
+          aHDetail: { type: 'array', items: { type: 'object' } },
+          nH: { type: 'array', items: { type: 'string' } },
+          nHDetail: { type: 'array', items: { type: 'object' } },
+          recordings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                nodeid: { type: 'string' },
+                visitId: { type: 'string' },
+                file: { type: 'string' },
+                time: { type: 'string' }
+              }
+            }
+          },
+          exitCode: { type: 'integer' },
+          contactId: { type: 'string' },
+          queueDuration: { type: 'integer' },
+          retry_count: { type: 'integer' },
+          cliArr: { type: 'object' },
+          modules: { type: 'array', items: { type: 'object' } },
+          callDisposition: { type: 'array', items: { type: 'object' } },
+          api_para: { type: 'object' },
+          keyInput: { type: 'object' }
+        }
+      },
       Pagination: {
         type: 'object',
         properties: {
@@ -581,7 +663,12 @@ const swaggerDefinition = {
     { name: 'Admin', description: 'Admin management endpoints (Quotation System)' },
     { name: 'Config', description: 'System configuration endpoints' },
     { name: 'SMS', description: 'OTP / DLT SMS endpoints' },
-    { name: 'Email', description: 'Quotation approval email endpoints' }
+    { name: 'Email', description: 'Quotation approval email endpoints' },
+    {
+      name: 'Webhooks - Deepcall',
+      description:
+        'Deepcall (Sarv) Push Report Webhook. Panel verification requires plain-text response GODBLESSYOU. No JWT.'
+    }
   ]
 };
 

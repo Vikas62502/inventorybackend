@@ -72,6 +72,7 @@ import hrLeadRoutes from './routes/hrLeadRoutes';
 import meteringRoutes from './routes/meteringRoutes';
 import metaWebhookRoutes from './routes/metaWebhookRoutes';
 import metaLeadAdsRoutes from './routes/metaLeadAdsRoutes';
+import deepcallWebhookRoutes from './routes/deepcallWebhookRoutes';
 
 const app: Application = express();
 const PORT = process.env.PORT || 3000;
@@ -120,6 +121,9 @@ app.use(
 // Increase body parser limits to handle larger payloads
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// Deepcall Push Report Webhook — must respond plain text GODBLESSYOU (panel verify + reports).
+app.use('/api/webhooks/deepcall', deepcallWebhookRoutes);
 
 // Serve uploaded files
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
