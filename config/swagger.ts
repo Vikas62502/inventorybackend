@@ -14,20 +14,20 @@ const swaggerDefinition = {
   },
   servers: [
     {
-      url: `http://api.inventory.chairbordsolar.com`,
-      description: 'Live server with domain name'
-    },
-    {
-      url: `http://43.204.133.228:${3050}`,
-      description: 'Live server for testing purposes'
+      url: 'https://api.inventory.chairbordsolar.com',
+      description: 'Live API (HTTPS — required; HTTP 301 breaks browser / Swagger fetch)'
     },
     {
       url: `http://localhost:${3050}`,
-      description: 'Development server'
+      description: 'Local development'
+    },
+    {
+      url: `http://43.204.133.228:${3050}`,
+      description: 'Live server IP (HTTP)'
     },
     {
       url: `http://localhost:${process.env.PORT || 3000}/api`,
-      description: 'Development server'
+      description: 'Development server (/api prefix)'
     },
     {
       url: `${process.env.PROD_URL || 'https://api.chairbord.com'}/api`,
