@@ -73,6 +73,8 @@ import meteringRoutes from './routes/meteringRoutes';
 import metaWebhookRoutes from './routes/metaWebhookRoutes';
 import metaLeadAdsRoutes from './routes/metaLeadAdsRoutes';
 import deepcallWebhookRoutes from './routes/deepcallWebhookRoutes';
+import { startDeepcallSyncScheduler } from './utils/deepcall/sync';
+import deepcallRoutes from './routes/deepcallRoutes';
 
 const app: Application = express();
 const PORT = process.env.PORT || 3000;
@@ -208,6 +210,7 @@ app.use('/api/installer', installerRoutes);
 app.use('/api/baldev', baldevRoutes);
 app.use('/api/hr', hrLeadRoutes);
 app.use('/api/meta', metaLeadAdsRoutes);
+app.use('/api/deepcall', deepcallRoutes);
 app.use('/api/metering', meteringRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/categories', categoryRoutes);
@@ -888,6 +891,8 @@ void sequelizeBootstrap.then(() => {
     startSheetWriteBackCron();
     // Meta Lead Ads: process persisted leadgen webhook events (PostgreSQL-backed queue)
     startMetaLeadWebhookWorker();
+    // Deepcall: optional periodic pull of employees / groups / roles / call logs (env-gated)
+    startDeepcallSyncScheduler();
     // Pay Chrome launch and the Gmail TLS handshake now, not on the first approval email.
     void warmProposalPdfBrowser();
     void warmApprovalMailer();

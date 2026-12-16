@@ -665,6 +665,11 @@ const swaggerDefinition = {
     { name: 'SMS', description: 'OTP / DLT SMS endpoints' },
     { name: 'Email', description: 'Quotation approval email endpoints' },
     {
+      name: 'Deepcall',
+      description:
+        'Deepcall employees (Employee/List proxy) and stored push call reports enriched with agent names. JWT required.'
+    },
+    {
       name: 'Webhooks - Deepcall',
       description:
         'Deepcall (Sarv) Push Report Webhook. Panel verification requires plain-text response GODBLESSYOU. No JWT.'
