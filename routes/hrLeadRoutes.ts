@@ -97,6 +97,8 @@ router.get('/dealers/assignment-stats', getHrDealerAssignmentStats);
 // calling-actions* registered above (§AX)
 /** Global calling-lead mobile search (SPA HR Uploaded Data search). */
 router.get('/leads/search', getHrLeadsSearchByMobile);
+/** §DQ — same handler: phone or name. */
+router.get('/calling-leads/search', getHrLeadsSearchByMobile);
 router.get('/leads/uploads', getHrLeadUploadBatches);
 router.get('/leads/uploads/:batchId', getHrLeadUploadBatchRows);
 /** §15-D — Manage dealers: replace (or add) upload dealer pool */

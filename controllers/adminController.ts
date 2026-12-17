@@ -2488,6 +2488,7 @@ export const getAdminQuotationById = async (req: Request, res: Response): Promis
         ...productFields,
         ...quotationPaymentApiFields(row),
         ...quotationAdminMetadataFields(row),
+        ...quotationCallingLeadApiFields(row),
         ...(await loadStepOtpVerificationApiFields(String(quotation.id))),
         ...(await loadSiteAdditionFields(String(quotation.id))),
         ...(await loadDealerOfficeOtherExpenseFields(String(quotation.id))),

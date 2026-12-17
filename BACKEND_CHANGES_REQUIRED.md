@@ -3330,6 +3330,17 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 
 ---
 
+## §DQ — Customer Journey: calling data by phone or name — Dec 16 2026
+
+**Status: implemented** — HANDOFF **§124** · `BACKEND_CUSTOMER_JOURNEY.ts` · FE **§112**
+
+- `GET /admin/calling-actions` + `/hr/calling-actions`, `range=all`: `search` and `mobile` OR-ed. Phone → last-10 on history mobile, lead mobile / **altMobile**. Name → all words, any order (`om pra` → `OM PRAKASH SHARMA`). Optional `leadId`.
+- Rows: `name`, `leadId`, `mobile`, `altMobile`, `action`, `actionAt`, `statusText`.
+- `GET /hr/leads/search`, `/hr/calling-leads/search`, `/admin/leads/search`, `/admin/calling-leads/search`: phone **or** name (`mobile` | `search` | `q` | `name`).
+- Quotation keeps echoing `callingLeadId` even when phones differ (incl. admin detail).
+
+---
+
 ## File index (May–June 2026 handoff)
 
 | Doc / code | Topics |
@@ -3337,6 +3348,7 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 | `BACKEND_CHANGES_HANDOFF.md` | Sprint checklist, §1 HR counts, §3–§4 calling, **§4.5.1**, §17 installation, §18 products, §19 visits |
 | `BACKEND_CHANGES_REQUIRED.md` | §X PDF, §Y priority, **§L.1** send to metering, **§M** final confirmation, §M.0 install, §N/**§6** meter serials, §Z, **§E** calling queue |
 | `BACKEND_CHANGES_METER_SERIAL_OPTIONAL.md` | Meter create/edit/add-stock; `requiresSerialNumbers()` |
+| `BACKEND_CUSTOMER_JOURNEY.ts` | Journey calling data by phone or name, lead search, altMobile (§DQ / FE §112) |
 | `BACKEND_ADMIN_QUOTATION_STATUS.ts` | HR upload reference, `patchDealerCallingQueueAction`; IFSC as typed (§DP / FE §111) |
 | `BACKEND_APPROVE_PROPOSAL_FIX.ts` | Approve 400 when proposal is filled (§CF / FE §71) |
 | `BACKEND_BANK_FEES.ts` | Bank fees persist + GET echo (§DI / FE §104; earlier §CE / FE §70) |

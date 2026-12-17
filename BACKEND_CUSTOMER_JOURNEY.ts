@@ -4,6 +4,15 @@
  * BACKEND REFERENCE — Customer Journey (Calling Data → Final Confirmation)
  * =============================================================================
  *
+ * Dec 16 2026 (HANDOFF §124 / REQUIRED §DQ / FE §112):
+ *   Calling row stored under the customer's NAME or another phone must still be found.
+ *   GET /admin|hr/calling-actions?range=all honours `search` and `mobile` (OR-ed):
+ *     phone → last-10 on history mobile + lead mobile/altMobile; name → every word, any order.
+ *     Optional `leadId`. Rows add `altMobile`.
+ *   GET /hr/leads/search, /hr/calling-leads/search, /admin/leads/search, /admin/calling-leads/search
+ *     take mobile | search | q | name (phone or name). Admin QT detail echoes callingLeadId.
+ *   Code: controllers/callingLeadController.ts → buildCallingActionSearchClauses, buildCallingLeadSearchWhere
+ *
  * Dec 12 2026 (HANDOFF §119 / REQUIRED §DL / FE §107):
  *   Customer Journey lists only quotations with status "approved".
  *   Calling Data and Calling Action stay Pending unless a calling-action

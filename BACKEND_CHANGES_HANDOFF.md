@@ -157,6 +157,7 @@
 | 145 | High | Users access stays after reload (Quotations, PI Upload) | **Done** | §121 / REQUIRED §DN / FE §109 / §DN / `BACKEND_USER_ACCESS.ts` |
 | 146 | High | PI Upload Uploaded tab + Send to uploaded (persist flag) | **Done** | §122 / REQUIRED §DO / FE §110 / §DO / `BACKEND_ACCOUNTS_PI_UPLOAD_TAB.ts` |
 | 147 | High | IFSC saved as typed (no ^[A-Z]{4}0…$ reject on approve / file login) | **Done** | §123 / REQUIRED §DP / FE §111 / §DP / `BACKEND_ADMIN_QUOTATION_STATUS.ts` |
+| 148 | High | Customer Journey: calling-actions + lead search by phone **or** name; `altMobile`; `callingLeadId` echo | **Done** | §124 / REQUIRED §DQ / FE §112 / `BACKEND_CUSTOMER_JOURNEY.ts` |
 | 140 | High | HR Assign Leads CSV: parse dealerIds[], resolve dealer_/UUID/users.id/username, Contact No. aliases | **Done** | §113 / REQUIRED §DF / FE §101 / `BACKEND_HR_ASSIGN_LEADS_CSV.ts` |
 | 141 | High | Dealer Office Other expense (`office_inside` check, submit, Accounts verify, quotation GET echo) | **Done** | §114 / REQUIRED §DG / FE §102 / `BACKEND_DEALER_OFFICE_OTHER_EXPENSES.ts` |
 | 142 | Medium | Earthing wire brand (`JMP`) + size (`As per Set`) on quotations: store exact string, echo camel+snake, no JMP→Polycab rewrite | **Done** | §115 / REQUIRED §DH / FE §103 / `BACKEND_EARTHING_WIRE.md` |
@@ -4300,3 +4301,21 @@ Admin Customer Journey merges calling-actions + quotations; stages stay Pending 
 - Approve (`PATCH …/status`) and file login (`PATCH …/file-login`) for loan/mix: require bank name + **non-empty** IFSC.
 - Do **not** reject codes that fail `^[A-Z]{4}0[A-Z0-9]{6}$` (e.g. `BARBOBEGASX`). Store as typed (trim / strip spaces only).
 - Columns `bankIfsc` / `fileBankIfsc` widened to VARCHAR(32). List + detail echo the same code after refresh.
+
+---
+
+## 124. Customer Journey — calling data by phone **or** name (**§DQ**) — Dec 16 2026
+
+**Status: implemented** — REQUIRED **§DQ** (FE notes **§112**) · `BACKEND_CUSTOMER_JOURNEY.ts`
+
+Problem: OM PRAKASH SHARMA's call is stored under his name / another phone, not quotation phone `9829756256`, so Journey stayed Pending.
+
+- `GET /api/admin/calling-actions` and `GET /api/hr/calling-actions` (also `/calling-queue/actions`, `/leads/actions`), with `range=all`, honour **`search`** and **`mobile`** (alias `phone`). They are OR-ed.
+  - Phone (7+ digits): last-10 digits on history mobile, lead `mobile`, **`altMobile`**, `mobileNormalized`.
+  - Name: whole text **or every word** in any order on `customerName` / lead `name` (`om pra` → `OM PRAKASH SHARMA`).
+  - Optional exact filter: `leadId` (alias `callingLeadId`).
+- Each row: `name`, `leadId`, `mobile`, **`altMobile`** (+`alt_mobile`), `action`, `actionAt`, `statusText`.
+- Lead search returns the same person by phone **or** name (`mobile` | `search` | `q` | `name`, OR-ed; 400 only when all are empty):
+  `GET /api/hr/leads/search`, `/api/hr/calling-leads/search`, `/api/admin/leads/search`, `/api/admin/calling-leads/search`.
+  Admin routes allow `admin | calling_reports | hr` (GET only).
+- Quotation stores and echoes `callingLeadId` (+`calling_lead_id`, `leadId`) regardless of phone match: create, list, dealer detail, and now **admin detail** (`GET /admin/quotations/:id`).

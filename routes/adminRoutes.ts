@@ -70,7 +70,7 @@ import {
   updateVisitorPassword,
   deleteVisitor
 } from '../controllers/adminVisitorController';
-import { getAdminCallingActions, getAdminCallingActionsSummary, getHrLeadUploadBatchRows, assignHrUploadUnassigned, updateHrUploadDealerPool } from '../controllers/callingLeadController';
+import { getAdminCallingActions, getAdminCallingActionsSummary, getHrLeadsSearchByMobile, getHrLeadUploadBatchRows, assignHrUploadUnassigned, updateHrUploadDealerPool } from '../controllers/callingLeadController';
 import { assignUnassignedLeadsSchema, updateUploadDealerPoolSchema } from '../validations/callingLeadValidations';
 import {
   listInstallationTeams,
@@ -265,6 +265,17 @@ router.get(
   '/leads/actions',
   requireAnyAccess(['admin', 'calling_reports', 'hr']),
   getAdminCallingActions
+);
+/** §DQ — Customer Journey / Calling Reports: find a calling lead by phone or name (GET only). */
+router.get(
+  '/leads/search',
+  requireAnyAccess(['admin', 'calling_reports', 'hr']),
+  getHrLeadsSearchByMobile
+);
+router.get(
+  '/calling-leads/search',
+  requireAnyAccess(['admin', 'calling_reports', 'hr']),
+  getHrLeadsSearchByMobile
 );
 /** Employee filter for Calling Reports — read-only dealer directory. */
 router.get(

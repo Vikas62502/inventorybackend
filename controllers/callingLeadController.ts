@@ -1533,6 +1533,14 @@ const mobileFromHistoryRow = (row: any): string => {
   return digits.length >= 10 ? digits.slice(-10) : String(raw || '').trim();
 };
 
+/** §DQ — lead's alternate number (last 10 digits) so the SPA can match a quotation phone. */
+const altMobileFromHistoryRow = (row: any): string | null => {
+  const raw = row?.lead?.altMobile ?? row?.lead?.alt_mobile ?? '';
+  const digits = String(raw).replace(/\D/g, '');
+  if (!digits) return null;
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
 const nameFromHistoryRow = (row: any): string =>
   String(
     row?.lead?.name ||
@@ -1966,6 +1974,87 @@ const parseCallingConnectionFilter = (raw: unknown): CallingConnectionFilter | n
   return null;
 };
 
+/** §DQ — `mobile` (alias `phone`) on calling-actions: kept as typed (digits or text), same match rules as `search`. */
+const resolveCallingActionMobileParam = (query: Record<string, unknown> | any): string => {
+  const raw = query?.mobile ?? query?.phone ?? query?.customerMobile ?? query?.customer_mobile;
+  return raw === undefined || raw === null ? '' : String(raw).trim().slice(0, 100);
+};
+
+/** Words of a name search ("om pra" → ["om","pra"]); every word must appear in the name. */
+const nameSearchTokens = (search: string): string[] =>
+  search
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && /[^\d\s+\-().]/.test(t))
+    .slice(0, 6);
+
+/**
+ * §DQ — OR-clauses for one search needle on calling_action_history.
+ * Phone: last-10 digits on history mobile, lead mobile / altMobile / mobileNormalized.
+ * Name: whole text or every word, on history customerName and the lead's name (any word order).
+ */
+const buildCallingActionSearchClauses = (search: string): any[] => {
+  const searchDigits = search.replace(/\D/g, '');
+  const last10 = searchDigits.length >= 7 ? searchDigits.slice(-10) : '';
+  const escapedSearch = sequelize.escape(`%${search}%`);
+  const clauses: any[] = [
+    { leadId: { [Op.iLike]: `%${search}%` } },
+    { customerName: { [Op.iLike]: `%${search}%` } },
+    { customerMobile: { [Op.iLike]: `%${search}%` } },
+    { dealerName: { [Op.iLike]: `%${search}%` } },
+    { statusReason: { [Op.iLike]: `%${search}%` } },
+    { callRemark: { [Op.iLike]: `%${search}%` } },
+    Sequelize.literal(`EXISTS (
+      SELECT 1 FROM calling_leads AS _cj_lead
+      WHERE _cj_lead.id = "CallingActionHistory"."leadId"
+        AND (
+          _cj_lead.name ILIKE ${escapedSearch}
+          OR _cj_lead.mobile ILIKE ${escapedSearch}
+          OR _cj_lead."altMobile" ILIKE ${escapedSearch}
+        )
+    )`)
+  ];
+
+  const tokens = nameSearchTokens(search);
+  if (tokens.length > 1) {
+    const all = (column: string) =>
+      tokens.map((t) => `${column} ILIKE ${sequelize.escape(`%${t}%`)}`).join(' AND ');
+    clauses.push(
+      Sequelize.literal(`(
+        (${all('"CallingActionHistory"."customerName"')})
+        OR EXISTS (
+          SELECT 1 FROM calling_leads AS _cj_tok
+          WHERE _cj_tok.id = "CallingActionHistory"."leadId"
+            AND (${all('_cj_tok.name')})
+        )
+      )`)
+    );
+  }
+
+  // §DL / Customer Journey: last-10 digit match on history + lead (older months, any format).
+  if (last10) {
+    const escapedLast10 = sequelize.escape(last10);
+    const escapedLast10Like = sequelize.escape(`%${last10}%`);
+    clauses.push(
+      Sequelize.literal(`(
+        RIGHT(regexp_replace(COALESCE("CallingActionHistory"."customerMobile", ''), '[^0-9]', '', 'g'), 10)
+          = ${escapedLast10}
+        OR EXISTS (
+          SELECT 1 FROM calling_leads AS _cj_mob
+          WHERE _cj_mob.id = "CallingActionHistory"."leadId"
+            AND (
+              RIGHT(regexp_replace(COALESCE(_cj_mob.mobile, ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
+              OR RIGHT(regexp_replace(COALESCE(_cj_mob."altMobile", ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
+              OR COALESCE(_cj_mob."mobileNormalized", '') LIKE ${escapedLast10Like}
+              OR COALESCE(_cj_mob."mobileNormalized", '') = ${escapedLast10}
+            )
+        )
+      )`)
+    );
+  }
+  return clauses;
+};
+
 /** `cardsOnly`: six cards / summary stay date + employee (+ category/action) — no source, connection or search. */
 const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean } = {}): WhereOptions => {
   const rawRange = String(req.query.range ?? req.query.dateRange ?? 'all')
@@ -2006,6 +2095,8 @@ const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean 
   const reason = req.query.reason ? String(req.query.reason).trim() : '';
   const action = req.query.action ? String(req.query.action).trim() : '';
   const search = req.query.search ? String(req.query.search).trim() : '';
+  const mobileQuery = resolveCallingActionMobileParam(req.query);
+  const hasSearch = Boolean(search || mobileQuery);
   const dateRange = req.query.dateRange ? String(req.query.dateRange).trim().toLowerCase() : '';
   // Prefer ISO startDate/endDate; accept fromDate/toDate (YYYY-MM-DD) as aliases (§AI).
   const startDate = parseReportDateQueryParam(
@@ -2047,7 +2138,7 @@ const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean 
   }
   if (action && (REPORT_ACTIONS as readonly string[]).includes(action)) {
     (filter as any).action = action;
-  } else if (search) {
+  } else if (hasSearch) {
     // §DL — Journey search enrichment also needs `start` (Calling Data chip).
     (filter as any).action = { [Op.in]: [...REPORT_ACTIONS, 'start'] };
   } else {
@@ -2061,47 +2152,17 @@ const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean 
     const existingAnd = (filter as any)[Op.and];
     (filter as any)[Op.and] = [...(Array.isArray(existingAnd) ? existingAnd : []), sourceClause];
   }
-  if (search) {
-    const searchDigits = search.replace(/\D/g, '');
-    const last10 = searchDigits.length >= 7 ? searchDigits.slice(-10) : '';
-    const escapedSearch = sequelize.escape(`%${search}%`);
-    const orClauses: any[] = [
-      { leadId: { [Op.iLike]: `%${search}%` } },
-      { customerName: { [Op.iLike]: `%${search}%` } },
-      { customerMobile: { [Op.iLike]: `%${search}%` } },
-      { dealerName: { [Op.iLike]: `%${search}%` } },
-      { statusReason: { [Op.iLike]: `%${search}%` } },
-      { callRemark: { [Op.iLike]: `%${search}%` } },
-      Sequelize.literal(`EXISTS (
-        SELECT 1 FROM calling_leads AS _cj_lead
-        WHERE _cj_lead.id = "CallingActionHistory"."leadId"
-          AND (
-            _cj_lead.name ILIKE ${escapedSearch}
-            OR _cj_lead.mobile ILIKE ${escapedSearch}
-          )
-      )`)
-    ];
-    // §DL / Customer Journey: last-10 digit match on history + lead (older months, any format).
-    if (last10) {
-      const escapedLast10 = sequelize.escape(last10);
-      const escapedLast10Like = sequelize.escape(`%${last10}%`);
-      orClauses.push(
-        Sequelize.literal(`(
-          RIGHT(regexp_replace(COALESCE("CallingActionHistory"."customerMobile", ''), '[^0-9]', '', 'g'), 10)
-            = ${escapedLast10}
-          OR EXISTS (
-            SELECT 1 FROM calling_leads AS _cj_mob
-            WHERE _cj_mob.id = "CallingActionHistory"."leadId"
-              AND (
-                RIGHT(regexp_replace(COALESCE(_cj_mob.mobile, ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
-                OR RIGHT(regexp_replace(COALESCE(_cj_mob."altMobile", ''), '[^0-9]', '', 'g'), 10) = ${escapedLast10}
-                OR COALESCE(_cj_mob."mobileNormalized", '') LIKE ${escapedLast10Like}
-                OR COALESCE(_cj_mob."mobileNormalized", '') = ${escapedLast10}
-              )
-          )
-        )`)
-      );
-    }
+  // §DQ — exact lead filter (Customer Journey: quotation.callingLeadId → that lead's calls).
+  const leadIdFilter = String(
+    req.query.leadId ?? req.query.lead_id ?? req.query.callingLeadId ?? req.query.calling_lead_id ?? ''
+  ).trim();
+  if (leadIdFilter) {
+    (filter as any).leadId = leadIdFilter;
+  }
+  // §DQ — `search` and `mobile` (phone / name / lead id) are OR-ed: a row matches when either one hits.
+  const searchNeedles = Array.from(new Set([search, mobileQuery].filter(Boolean)));
+  if (searchNeedles.length) {
+    const orClauses: any[] = searchNeedles.flatMap((needle) => buildCallingActionSearchClauses(needle));
     const existingAnd = (filter as any)[Op.and];
     (filter as any)[Op.and] = [
       ...(Array.isArray(existingAnd) ? existingAnd : existingAnd ? [existingAnd] : []),
@@ -2128,6 +2189,7 @@ const buildCallingActionsResponse = async (req: Request) => {
     attributes: [
       'id',
       'mobile',
+      'altMobile',
       'mobileNormalized',
       'name',
       'sheetSourceId',
@@ -2291,6 +2353,8 @@ const buildCallingActionsResponse = async (req: Request) => {
       dealer_name: dealerName,
       name,
       mobile,
+      altMobile: altMobileFromHistoryRow(row),
+      alt_mobile: altMobileFromHistoryRow(row),
       action: row.action,
       reasonCategory,
       callRemark: row.callRemark,
@@ -2330,7 +2394,9 @@ const buildCallingActionsResponse = async (req: Request) => {
         req.query.selectedDealerId ??
         req.query.selected_dealer_id;
       const dealerId = dealerIdRaw ? String(dealerIdRaw).trim() : '';
-      const search = req.query.search ? String(req.query.search).trim() : '';
+      const search =
+        (req.query.search ? String(req.query.search).trim() : '') ||
+        resolveCallingActionMobileParam(req.query);
       const source = parseCallingSourceFilter(
         req.query.source ?? req.query.sourceFilter ?? req.query.source_filter
       );
@@ -6275,24 +6341,66 @@ export const getHrLeadUploadBatches = async (req: Request, res: Response): Promi
   }
 };
 
+/**
+ * §DQ — Calling-lead search by phone **or** name. One needle is a phone (digits, last-10 on
+ * mobile / altMobile / mobileNormalized) and/or a name (every word must appear in `name`).
+ * `mobile`, `search`, `q`, `name` are all accepted and OR-ed.
+ */
+const buildCallingLeadSearchWhere = (
+  query: Record<string, unknown> | any,
+  leadAlias = 'cl'
+): { sql: string; replacements: Record<string, string>; phone: string | null; text: string } | null => {
+  const raw = [query?.mobile, query?.search, query?.q, query?.name]
+    .map((v) => (v === undefined || v === null ? '' : String(v).trim().slice(0, 100)))
+    .filter(Boolean);
+  const needles = Array.from(new Set(raw));
+  const replacements: Record<string, string> = {};
+  const parts: string[] = [];
+  let phone: string | null = null;
+
+  needles.forEach((needle, i) => {
+    const hasLetters = /[^\d\s+\-().]/.test(needle);
+    const digits = needle.replace(/\D/g, '');
+    if (digits && (!hasLetters || digits.length >= 7)) {
+      const key = `phone${i}`;
+      replacements[key] = digits.length > 10 ? digits.slice(-10) : digits;
+      phone = phone ?? replacements[key];
+      parts.push(callingLeadMobileSearchSql(leadAlias, `:${key}`));
+    }
+    const tokens = nameSearchTokens(needle);
+    if (tokens.length) {
+      const conds = tokens.map((t, j) => {
+        const key = `name${i}_${j}`;
+        replacements[key] = `%${t}%`;
+        return `${leadAlias}."name" ILIKE :${key}`;
+      });
+      parts.push(`(${conds.join(' AND ')})`);
+    }
+  });
+
+  if (!parts.length) return null;
+  return { sql: `(${parts.join(' OR ')})`, replacements, phone, text: needles.join(' | ') };
+};
+
 export const getHrLeadsSearchByMobile = async (req: Request, res: Response): Promise<void> => {
   /**
    * GET /api/hr/leads/search?mobile=9602209955&limit=100
-   * Aliases: q / search for mobile.
-   * Match last-10 digits of mobile or altMobile (contains / ends-with).
+   * Also: /api/hr/calling-leads/search, /api/admin/leads/search, /api/admin/calling-leads/search
+   * Params (OR-ed): mobile | search | q | name — phone (last-10 on mobile/altMobile) or name (§DQ).
    */
   try {
-    const mobileNeedle = resolveHrMobileSearchQuery(req.query);
-    if (!mobileNeedle) {
+    const leadSearch = buildCallingLeadSearchWhere(req.query);
+    if (!leadSearch) {
       res.status(400).json({
         success: false,
         error: {
           code: 'VAL_001',
-          message: 'mobile (or q / search) is required'
+          message: 'mobile, name, search or q is required'
         }
       });
       return;
     }
+    const mobileNeedle = leadSearch.phone ?? '';
 
     const limit = Math.min(parsePositiveInt(req.query.limit, 100), 200);
 
@@ -6352,12 +6460,12 @@ export const getHrLeadsSearchByMobile = async (req: Request, res: Response): Pro
       ) AS dla ON TRUE
       LEFT JOIN "dealers" AS d
         ON d."id" = dla."dealerId"
-      WHERE ${callingLeadMobileSearchSql('cl', ':needle')}
+      WHERE ${leadSearch.sql}
       ORDER BY COALESCE(b."uploadedAt", cl."createdAt") DESC NULLS LAST, cl."createdAt" DESC
       LIMIT :limit
       `,
       {
-        replacements: { needle: mobileNeedle, limit },
+        replacements: { ...leadSearch.replacements, limit },
         type: QueryTypes.SELECT
       }
     );
@@ -6365,6 +6473,7 @@ export const getHrLeadsSearchByMobile = async (req: Request, res: Response): Pro
     const payload = {
       success: true,
       mobile: mobileNeedle,
+      search: leadSearch.text,
       total: leads.length,
       leads: leads.map((lead) => ({
         id: lead.id,
@@ -6394,7 +6503,7 @@ export const getHrLeadsSearchByMobile = async (req: Request, res: Response): Pro
   } catch (error) {
     logError('HR leads search by mobile error', error, {
       userId: req.user?.id,
-      mobile: req.query.mobile ?? req.query.q ?? req.query.search
+      mobile: req.query.mobile ?? req.query.q ?? req.query.search ?? req.query.name
     });
     res.status(500).json({
       success: false,

@@ -154,7 +154,8 @@ export const loadApprovedQuotationSyntheticActions = async (
             'campaignName',
             'externalId',
             'name',
-            'mobile'
+            'mobile',
+            'altMobile'
           ]
         })
       : Promise.resolve([])
@@ -231,6 +232,8 @@ export const loadApprovedQuotationSyntheticActions = async (
       dealer_name: dealerName,
       name,
       mobile,
+      altMobile: lead?.altMobile ? String(lead.altMobile).replace(/\D/g, '').slice(-10) || null : null,
+      alt_mobile: lead?.altMobile ? String(lead.altMobile).replace(/\D/g, '').slice(-10) || null : null,
       action: 'called',
       reasonCategory: 'interested',
       callRemark: 'Approved quotation',
