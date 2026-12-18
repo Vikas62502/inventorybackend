@@ -15,11 +15,13 @@ interface DealerLeadAssignmentAttributes {
   callRemark?: string | null;
   nextFollowUpAt?: Date | null;
   actionAt?: Date | null;
+  /** 1–7 while this assignment is a follow-up. */
+  followUpStage?: number | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
 
-interface DealerLeadAssignmentCreationAttributes extends Optional<DealerLeadAssignmentAttributes, 'id' | 'assignedAt' | 'status' | 'action' | 'callRemark' | 'nextFollowUpAt' | 'actionAt' | 'createdAt' | 'updatedAt'> {}
+interface DealerLeadAssignmentCreationAttributes extends Optional<DealerLeadAssignmentAttributes, 'id' | 'assignedAt' | 'status' | 'action' | 'callRemark' | 'nextFollowUpAt' | 'actionAt' | 'followUpStage' | 'createdAt' | 'updatedAt'> {}
 
 class DealerLeadAssignment extends Model<DealerLeadAssignmentAttributes, DealerLeadAssignmentCreationAttributes> implements DealerLeadAssignmentAttributes {
   public id!: string;
@@ -32,6 +34,7 @@ class DealerLeadAssignment extends Model<DealerLeadAssignmentAttributes, DealerL
   public callRemark!: string | null;
   public nextFollowUpAt!: Date | null;
   public actionAt!: Date | null;
+  public followUpStage!: number | null;
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
 }
@@ -80,6 +83,11 @@ DealerLeadAssignment.init(
     actionAt: {
       type: DataTypes.DATE,
       allowNull: true
+    },
+    followUpStage: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      field: 'follow_up_stage'
     }
   },
   {

@@ -406,6 +406,25 @@ const ensureCallingLeadFormColumns = async (): Promise<void> => {
   }
 };
 
+/** Follow-up stage 1–7 on the dealer assignment. */
+const ensureCallingFollowUpStageColumn = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      ALTER TABLE dealer_lead_assignments
+        ADD COLUMN IF NOT EXISTS follow_up_stage INTEGER NULL;
+    `);
+    await sequelize.query(`
+      UPDATE dealer_lead_assignments
+         SET follow_up_stage = 1
+       WHERE status = 'rescheduled'
+         AND follow_up_stage IS NULL;
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure dealer_lead_assignments.follow_up_stage column', { message });
+  }
+};
+
 /** Custom calling lead dropdown (§DJ) — distinct from batch sourceType. */
 const ensureCallingLeadSourceColumn = async (): Promise<void> => {
   try {
@@ -1322,6 +1341,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureCallingActionSourceColumns();
     await ensureCallingLeadFormColumns();
     await ensureCallingLeadSourceColumn();
+    await ensureCallingFollowUpStageColumn();
     await ensureMetaWebhookEventsTable();
     await ensureMetaLeadAdsTable();
     await ensureDeepcallCallReportsTable();

@@ -4,6 +4,7 @@ import { google, sheets_v4 } from 'googleapis';
 
 /** Live Social Media spreadsheet (Jaipur / Ajmer). Old id 18zqPIpa… is disabled. */
 export const DEFAULT_SPREADSHEET_ID = '1XOBfLVkqJ6NHe8s1t-FAZXhwWUFwGfp3WwSYdHBriqk';
+const RETIRED_SPREADSHEET_ID = '18zqPIpa3fcjRvfNqdm3FPC10bszPIPHbv5F3-TMk0A0';
 
 /** Discover / sync only these tab titles (exact, or first word Jaipur/Ajmer). */
 export const SOCIAL_SHEET_ALLOWED_TABS = ['Jaipur', 'Ajmer'] as const;
@@ -123,10 +124,16 @@ const parseServiceAccountJson = (raw: string): Record<string, unknown> => {
   }
 };
 
+const usableSpreadsheetId = (raw: unknown): string => {
+  const id = String(raw || '').trim();
+  if (!id || id === RETIRED_SPREADSHEET_ID) return '';
+  return id;
+};
+
 export const resolveSpreadsheetId = (raw?: unknown): string => {
-  const fromEnv = String(process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '').trim();
+  const fromEnv = usableSpreadsheetId(process.env.GOOGLE_SHEETS_SPREADSHEET_ID);
   if (fromEnv) return fromEnv;
-  const fromBody = String(raw || '').trim();
+  const fromBody = usableSpreadsheetId(raw);
   if (fromBody) return fromBody;
   return DEFAULT_SPREADSHEET_ID;
 };
@@ -156,31 +163,20 @@ const assertServiceAccountFields = (credentials: Record<string, unknown>, source
   serviceAccountEmail = String(credentials.client_email);
 };
 
-export const getSheetsClient = (): sheets_v4.Sheets => {
-  const json = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
-  if (json && json.trim()) {
-    const credentials = parseServiceAccountJson(json);
-    assertServiceAccountFields(credentials, 'GOOGLE_SERVICE_ACCOUNT_JSON');
-    if (typeof credentials.private_key === 'string') {
-      credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
-    }
-    const auth = new google.auth.GoogleAuth({
-      credentials,
-      scopes: [GOOGLE_SHEETS_SCOPE]
-    });
-    return google.sheets({ version: 'v4', auth });
+const sheetsClientFromServiceAccountJson = (json: string): sheets_v4.Sheets => {
+  const credentials = parseServiceAccountJson(json);
+  assertServiceAccountFields(credentials, 'GOOGLE_SERVICE_ACCOUNT_JSON');
+  if (typeof credentials.private_key === 'string') {
+    credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
   }
+  const auth = new google.auth.GoogleAuth({
+    credentials,
+    scopes: [GOOGLE_SHEETS_SCOPE]
+  });
+  return google.sheets({ version: 'v4', auth });
+};
 
-  const credentialsPath = String(process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
-  if (credentialsPath && !fs.existsSync(credentialsPath)) {
-    throw new GoogleSheetsCredentialsInvalidError(
-      `GOOGLE_APPLICATION_CREDENTIALS is set but the file does not exist: ${credentialsPath}`
-    );
-  }
-  const keyFile = resolveGoogleSheetsKeyFile();
-  if (!keyFile) {
-    throw new GoogleSheetsNotConfiguredError();
-  }
+const sheetsClientFromKeyFile = (keyFile: string): sheets_v4.Sheets => {
   try {
     assertServiceAccountFields(parseServiceAccountJson(fs.readFileSync(keyFile, 'utf8')), keyFile);
   } catch (error) {
@@ -194,4 +190,32 @@ export const getSheetsClient = (): sheets_v4.Sheets => {
     scopes: [GOOGLE_SHEETS_SCOPE]
   });
   return google.sheets({ version: 'v4', auth });
+};
+
+export const getSheetsClient = (): sheets_v4.Sheets => {
+  const json = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  const keyFile = resolveGoogleSheetsKeyFile();
+  if (json && json.trim()) {
+    try {
+      return sheetsClientFromServiceAccountJson(json);
+    } catch (error) {
+      // dotenv only reads the first line of an unquoted multiline JSON value, so the env
+      // var can be "{" while a valid key file is already on disk.
+      if (!keyFile || !(error instanceof GoogleSheetsCredentialsInvalidError)) throw error;
+      console.warn(
+        '[google-sheets] GOOGLE_SERVICE_ACCOUNT_JSON is unusable; using the credentials file instead'
+      );
+    }
+  }
+
+  const credentialsPath = String(process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+  if (!keyFile && credentialsPath && !fs.existsSync(credentialsPath)) {
+    throw new GoogleSheetsCredentialsInvalidError(
+      `GOOGLE_APPLICATION_CREDENTIALS is set but the file does not exist: ${credentialsPath}`
+    );
+  }
+  if (!keyFile) {
+    throw new GoogleSheetsNotConfiguredError();
+  }
+  return sheetsClientFromKeyFile(keyFile);
 };

@@ -328,7 +328,7 @@ router.post('/click-to-call', authorizeClickToCall, clickToCall);
  *     responses:
  *       200: { description: All requested syncs succeeded (wait=true) }
  *       202: { description: Sync started in the background }
- *       207: { description: wait=true and at least one resource failed (see results[].error) }
+ *       207: { description: 'wait=true and at least one resource failed (see results[].error)' }
  *       400: { description: Invalid resources / dates }
  *       409: { description: Already running }
  *       503: { description: Deepcall credentials not configured (DC_001) }

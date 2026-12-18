@@ -36,6 +36,7 @@ import {
   resolveCallingActionSource,
   loadUploadBatchMapByIds
 } from '../utils/callingQueueSocialFields';
+import { followUpStageApiFields, nextFollowUpStage } from '../utils/callingFollowUpStage';
 import {
   dedupeApprovedSyntheticsAgainstActions,
   loadApprovedQuotationSyntheticActions
@@ -1678,6 +1679,7 @@ const callingActionToApiJson = (row: any) => {
     kNumber: row.kNumber ?? row.k_number ?? row.lead?.kNumber ?? row.lead?.k_number ?? null,
     address: row.address ?? row.leadAddress ?? row.lead_address ?? row.lead?.address ?? null,
     nextFollowUpAt: toIsoStringOrNull(row.nextFollowUpAt),
+    ...followUpStageApiFields(row.followUpStage ?? row.follow_up_stage ?? row.assignment?.followUpStage),
     assignmentStatus: row.status,
     customerNote: row.lead?.customerNote ?? row.customerNote ?? null,
     customer_note: row.lead?.customerNote ?? row.customerNote ?? null,
@@ -2200,6 +2202,7 @@ const buildCallingActionsResponse = async (req: Request) => {
       'address',
       'kNumber',
       'campaignName',
+      'leadSource',
       'externalId'
     ],
     required: false
@@ -2374,6 +2377,7 @@ const buildCallingActionsResponse = async (req: Request) => {
       calledAt: actionAtIso,
       called_at: actionAtIso,
       nextFollowUpAt: toIsoStringOrNull(row.nextFollowUpAt),
+      ...followUpStageApiFields(row.followUpStage ?? row.follow_up_stage),
       customerName: name,
       customerMobile: mobile,
       customerAddress: row.customerAddress,
@@ -3121,6 +3125,12 @@ const buildCallingLeadQueuePayload = async (
       transaction
     })
   ]);
+  const uploadBatch = lead?.batchId
+    ? await CallingLeadUploadBatch.findByPk(lead.batchId, {
+        attributes: ['id', 'fileName', 'sourceType', 'sourceSheetTab'],
+        transaction
+      })
+    : null;
   const assignedDealerName = dealer
     ? `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim()
     : null;
@@ -3151,8 +3161,10 @@ const buildCallingLeadQueuePayload = async (
     statusCategory,
     statusLabel: statusText,
     nextFollowUpAt: toIsoStringOrNull(assignment.nextFollowUpAt),
+    ...followUpStageApiFields(assignment.followUpStage),
     actionAt: toIsoStringOrNull(assignment.actionAt),
     customer_note: lead?.customerNote || null,
+    ...buildDealerQueueSocialFields(lead, uploadBatch),
     ...buildLeadFormApiFields(lead)
   });
 };
@@ -4047,6 +4059,7 @@ const mapAssignmentRowsToQueueLeads = async (dealerId: string, rows: any[]) => {
         statusCategoryKey: latestStatus?.statusCategory || null,
         statusCategoryLabel: latestStatus?.statusLabel || null,
         nextFollowUpAt: row.nextFollowUpAt,
+        ...followUpStageApiFields(row.followUpStage),
         actionAt: row.actionAt,
         ...buildDealerQueueSocialFields(lead, uploadBatch)
       });
@@ -4191,6 +4204,7 @@ const mapAssignmentToScheduledLead = (
     statusCategoryKey: statusCategory,
     statusCategoryLabel: statusText,
     nextFollowUpAt: toIsoStringOrNull(row.nextFollowUpAt),
+    ...followUpStageApiFields(row.followUpStage),
     status: 'rescheduled',
     uploadBatchId: row.lead?.batchId || null,
     ...buildDealerQueueSocialFields(row.lead, uploadBatch)
@@ -4846,6 +4860,7 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
     const customerNote = textOrNullBody(body.customerNote ?? body.customer_note ?? body.note);
     const altMobile = normalizeMobile(body.altMobile ?? body.alt_mobile);
     const email = textOrNullBody(body.email);
+    const campaignName = textOrNullBody(body.campaignName ?? body.campaign_name ?? body.campaign);
 
     let leadPayload: Record<string, unknown> | null = null;
 
@@ -4885,6 +4900,10 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
             (existingLead as any).leadSource = leadSource;
             dirty = true;
           }
+          if (campaignName && !existingLead.campaignName) {
+            existingLead.campaignName = campaignName;
+            dirty = true;
+          }
           if (dirty) await existingLead.save({ transaction });
           const batch = existingLead.batchId
             ? await CallingLeadUploadBatch.findByPk(existingLead.batchId, {
@@ -4897,6 +4916,8 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
             ...buildDealerQueueSocialFields(existingLead, batch),
             leadSource: (existingLead as any).leadSource || leadSource,
             lead_source: (existingLead as any).leadSource || leadSource,
+            campaignName: existingLead.campaignName || campaignName,
+            campaign_name: existingLead.campaignName || campaignName,
             sourceType: 'custom',
             source_type: 'custom'
           };
@@ -4945,11 +4966,14 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
           customerNote,
           email,
           leadSource,
+          campaignName,
           rawPayload: {
             sourceType: 'custom',
             source_type: 'custom',
             leadSource,
             lead_source: leadSource,
+            campaignName,
+            campaign_name: campaignName,
             createdByDealerId: dealerId
           }
         } as any,
@@ -4978,6 +5002,8 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
         }),
         leadSource,
         lead_source: leadSource,
+        campaignName,
+        campaign_name: campaignName,
         sourceType: 'custom',
         source_type: 'custom'
       };
@@ -5387,6 +5413,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
               'kNumber',
               'batchId',
               'campaignName',
+              'leadSource',
               'externalId'
             ],
             transaction
@@ -5523,6 +5550,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
                 action: historyAction,
                 callRemark: effectiveCallRemarkForOutcome,
                 nextFollowUpAt: effectiveNextFollowUpAt,
+                followUpStage: assignment.followUpStage || 1,
                 actionAt: effectiveActionAt
               }
             : {
@@ -5541,18 +5569,19 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
           assignmentStatus: assignment.status,
           action: assignment.action,
           callRemark: assignment.callRemark,
-          nextFollowUpAt: toIsoStringOrNull(assignment.nextFollowUpAt),
-          actionAt: toIsoStringOrNull(assignment.actionAt),
-          ...(sheetDecisionFields
-            ? {
-                finalDecision: sheetDecisionFields.finalDecision,
-                final_decision: sheetDecisionFields.finalDecision,
-                finalDecisionReason: sheetDecisionFields.finalDecisionReason,
-                final_decision_reason: sheetDecisionFields.finalDecisionReason,
-                secondCallResponse: sheetDecisionFields.secondCallResponse,
-                second_call_response: sheetDecisionFields.secondCallResponse
-              }
-            : {})
+        nextFollowUpAt: toIsoStringOrNull(assignment.nextFollowUpAt),
+        ...followUpStageApiFields(assignment.followUpStage),
+        actionAt: toIsoStringOrNull(assignment.actionAt),
+        ...(sheetDecisionFields
+          ? {
+              finalDecision: sheetDecisionFields.finalDecision,
+              final_decision: sheetDecisionFields.finalDecision,
+              finalDecisionReason: sheetDecisionFields.finalDecisionReason,
+              final_decision_reason: sheetDecisionFields.finalDecisionReason,
+              secondCallResponse: sheetDecisionFields.secondCallResponse,
+              second_call_response: sheetDecisionFields.secondCallResponse
+            }
+          : {})
         });
         return;
       }
@@ -5626,6 +5655,12 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
         throw error;
       }
 
+      // Follow-up stage: first Decision Pending / reschedule → 1, each later follow-up → +1 (max 7).
+      // An edit of the follow-up that is already open (SPA sends editMode) keeps the current stage.
+      const followUpStageForReschedule =
+        Boolean(editMode) && assignment.status === 'rescheduled'
+          ? assignment.followUpStage || 1
+          : nextFollowUpStage(assignment.followUpStage);
       if (action === 'rescheduled') {
         await assignment.update(
           {
@@ -5633,6 +5668,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
             action,
             callRemark: effectiveCallRemarkForOutcome,
             nextFollowUpAt: effectiveNextFollowUpAt,
+            followUpStage: followUpStageForReschedule,
             actionAt: effectiveActionAt
           },
           { transaction }
@@ -5673,6 +5709,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
         statusText: effectiveStatusLabel,
         remark: effectiveStatusReason,
         nextFollowUpAt: toIsoStringOrNull(assignment.nextFollowUpAt),
+        ...followUpStageApiFields(assignment.followUpStage),
         actionAt: toIsoStringOrNull(assignment.actionAt),
         ...(sheetDecisionFields
           ? {

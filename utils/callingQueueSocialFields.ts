@@ -65,9 +65,19 @@ export const buildDealerQueueSocialFields = (
   // §DJ — custom-lead dropdown lives on calling_leads.lead_source (not source_type).
   const customLeadSourceFields = serializeCustomCallingLeadSourceFields(lead as any);
 
+  const campaignFields = {
+    campaignName: lead.campaignName || null,
+    campaign_name: lead.campaignName || null
+  };
+
   if (!isSocial) {
-    // Still echo email / form Q&A when present (CSV rarely has them)
-    return { ...identity, ...customLeadSourceFields, ...buildLeadFormApiFields(lead) };
+    // Custom leads keep campaign + dropdown source even when the batch is not a sheet.
+    return {
+      ...identity,
+      ...campaignFields,
+      ...customLeadSourceFields,
+      ...buildLeadFormApiFields(lead)
+    };
   }
 
   const uploadFileName = batch?.fileName || null;
@@ -170,7 +180,9 @@ export const callingActionSourceFields = (row: Record<string, any>) => {
     SOCIAL_SOURCE_TYPES.has(String(sourceType || '').toLowerCase()) ||
     Boolean(sheetSourceId) ||
     SOCIAL_PLATFORMS.has(String(platform || '').toLowerCase());
-  const leadSource = isSocialMedia ? 'social_media' : 'calling_data';
+  const customLeadSource = textOrNull(lead?.leadSource ?? lead?.lead_source ?? row.customLeadSource);
+  const socialFromCustom = customLeadSource === 'social_media';
+  const leadSource = customLeadSource || (isSocialMedia || socialFromCustom ? 'social_media' : 'calling_data');
   return {
     sourceType,
     source_type: sourceType,
@@ -183,9 +195,11 @@ export const callingActionSourceFields = (row: Record<string, any>) => {
     upload_file_name: uploadFileName,
     externalId,
     external_id: externalId,
-    isSocialMedia,
-    is_social_media: isSocialMedia,
+    isSocialMedia: isSocialMedia || socialFromCustom,
+    is_social_media: isSocialMedia || socialFromCustom,
     leadSource,
-    lead_source: leadSource
+    lead_source: leadSource,
+    customLeadSource,
+    custom_lead_source: customLeadSource
   };
 };
