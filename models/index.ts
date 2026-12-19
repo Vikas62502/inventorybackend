@@ -22,6 +22,7 @@ import CallingLeadUploadRow from './CallingLeadUploadRow';
 import CallingLeadSheetSource from './CallingLeadSheetSource';
 import MetaWebhookEvent from './MetaWebhookEvent';
 import MetaLeadAd from './MetaLeadAd';
+import MetaLeadFormAssignment from './MetaLeadFormAssignment';
 import DeepcallCallReport from './DeepcallCallReport';
 import QuotationPaymentPhase from './QuotationPaymentPhase';
 import Review from './Review';
@@ -138,6 +139,7 @@ export {
   CallingLeadSheetSource,
   MetaWebhookEvent,
   MetaLeadAd,
+  MetaLeadFormAssignment,
   DeepcallCallReport,
   QuotationPaymentPhase,
   Review

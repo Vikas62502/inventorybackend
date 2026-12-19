@@ -54,6 +54,23 @@ export const buildDealerQueueSocialFields = (
     platform === 'instagram' ||
     platform === 'facebook';
 
+  const priorityFromLead = (
+    row: CallingLead,
+    payload: Record<string, unknown> | null
+  ): string | null => {
+    const stored = payload && typeof payload.priority === 'string' ? payload.priority.trim() : '';
+    if (stored) return stored;
+    const answers = Array.isArray(row.formAnswers) ? row.formAnswers : [];
+    for (const entry of answers) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as { question?: unknown; answer?: unknown };
+      const question = String(item.question || '');
+      const answer = String(item.answer || '').trim();
+      if (answer && /planning to install|install solar/i.test(question)) return answer;
+    }
+    return null;
+  };
+
   const identity = {
     sourceType,
     source_type: sourceType,
@@ -97,6 +114,7 @@ export const buildDealerQueueSocialFields = (
     sheet_lead_status: leadStatus,
     campaignName: lead.campaignName || null,
     campaign_name: lead.campaignName || null,
+    priority: priorityFromLead(lead, rawPayload),
     adName: lead.adName || null,
     ad_name: lead.adName || null,
     remarks: lead.remarks || null,

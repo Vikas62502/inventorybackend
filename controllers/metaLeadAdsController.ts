@@ -18,6 +18,16 @@ import {
   parseMetaLeadFormId,
   parseMetaLeadPagination
 } from '../validations/metaLeadAdsValidations';
+import {
+  assignmentFieldsForMetaLeads,
+  metaLeadPriority,
+  readMetaFormAssignment,
+  saveMetaFormAssignment,
+  syncEnabledMetaFormsIntoCalling,
+  syncMetaFormIntoCalling
+} from '../utils/metaLeadAds/callingImport';
+import { resolveAssignedByUserId } from './callingLeadController';
+import { sequelize } from '../models';
 
 export type StoredMetaLeadRow = {
   id: string;
@@ -37,6 +47,9 @@ export type StoredMetaLeadRow = {
   adsetId: string | null;
   createdAt: Date;
   updatedAt: Date;
+  assignedDealerId?: string | null;
+  assignedDealerName?: string | null;
+  priority?: string | null;
 };
 
 export type MetaLeadAdsControllerDeps = {
@@ -117,10 +130,13 @@ const publicStoredLead = (row: StoredMetaLeadRow) => ({
   adId: row.adId,
   adName: row.adName,
   campaignId: row.campaignId,
-  campaignName: row.campaignName,
+  campaignName: row.formName || row.campaignName,
   adsetId: row.adsetId,
   createdAt: row.createdAt,
-  updatedAt: row.updatedAt
+  updatedAt: row.updatedAt,
+  assignedDealerId: row.assignedDealerId ?? null,
+  assignedDealerName: row.assignedDealerName ?? null,
+  priority: row.priority ?? null
 });
 
 const defaultListStoredLeads = async (
@@ -202,6 +218,19 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
 
     try {
       const { rows, count } = await listStoredLeads(formId, pagination.page, pagination.limit);
+      const assignmentByMetaId = await assignmentFieldsForMetaLeads(rows.map((row) => row.metaLeadId)).catch(
+        () => new Map()
+      );
+      const leads = rows.map((row) => {
+        const assignment = assignmentByMetaId.get(row.metaLeadId);
+        return {
+          ...row,
+          campaignName: row.formName || row.campaignName,
+          assignedDealerId: assignment?.assignedDealerId ?? null,
+          assignedDealerName: assignment?.assignedDealerName ?? null,
+          priority: assignment?.priority ?? metaLeadPriority(row.fieldData)
+        };
+      });
       logInfo('Meta stored leads listed', {
         formId,
         page: pagination.page,
@@ -212,7 +241,7 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
         success: true,
         data: {
           formId,
-          leads: rows.map(publicStoredLead),
+          leads: leads.map(publicStoredLead),
           pagination: {
             page: pagination.page,
             limit: pagination.limit,
@@ -236,6 +265,13 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
     syncInFlight = true;
     try {
       const result = await syncLeads();
+      try {
+        await syncEnabledMetaFormsIntoCalling();
+      } catch (assignError) {
+        logWarn('Meta lead calling assign after sync failed', {
+          reason: assignError instanceof Error ? assignError.message : 'assign_failed'
+        });
+      }
       logInfo('Meta lead synchronization finished', {
         fetched: result.fetched,
         inserted: result.inserted,
@@ -320,11 +356,73 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
     }
   };
 
+  const getFormAssignment = async (req: Request, res: Response): Promise<void> => {
+    const formId = parseMetaLeadFormId(req.params.formId);
+    if (!formId) {
+      sendError(res, 400, 'VAL_001', 'formId is invalid');
+      return;
+    }
+    try {
+      const data = await readMetaFormAssignment(formId);
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      logError('Meta form assignment read failed', error, { formId });
+      sendError(res, 500, 'SYS_001', 'Internal server error');
+    }
+  };
+
+  const putFormAssignment = async (req: Request, res: Response): Promise<void> => {
+    const formId = parseMetaLeadFormId(req.params.formId);
+    if (!formId) {
+      sendError(res, 400, 'VAL_001', 'formId is invalid');
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    try {
+      const assignedByUserId = await sequelize.transaction((transaction) =>
+        resolveAssignedByUserId(req, transaction)
+      );
+      const data = await saveMetaFormAssignment({
+        formId,
+        formName: typeof body.formName === 'string' ? body.formName : typeof body.form_name === 'string' ? body.form_name : null,
+        enabled: body.enabled === undefined ? undefined : body.enabled === true || body.enabled === 'true',
+        dealerIds: body.dealerIds ?? body.dealer_ids,
+        activeLimitPerDealer: body.activeLimitPerDealer ?? body.active_limit_per_dealer,
+        assignedByUserId
+      });
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      logError('Meta form assignment save failed', error, { formId });
+      sendError(res, 500, 'SYS_001', 'Internal server error');
+    }
+  };
+
+  const postFormAssign = async (req: Request, res: Response): Promise<void> => {
+    const formId = parseMetaLeadFormId(req.params.formId);
+    if (!formId) {
+      sendError(res, 400, 'VAL_001', 'formId is invalid');
+      return;
+    }
+    try {
+      const assignedByUserId = await sequelize.transaction((transaction) =>
+        resolveAssignedByUserId(req, transaction)
+      );
+      const data = await syncMetaFormIntoCalling(formId, { assignedByUserId, emitSocket: true });
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      logError('Meta form assign failed', error, { formId });
+      sendError(res, 500, 'SYS_001', 'Internal server error');
+    }
+  };
+
   return {
     listLeadForms,
     listFormLeads,
     syncMetaLeads,
-    pageAuth
+    pageAuth,
+    getFormAssignment,
+    putFormAssignment,
+    postFormAssign
   };
 };
 

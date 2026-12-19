@@ -9,8 +9,7 @@ import logger from './config/logger';
 import { sequelizeBootstrap } from './config/sequelizeBootstrap';
 import sequelize from './config/database';
 import { attachRealtimeServer, closeRealtimeServer, emitRealtime, realtimeEvents } from './utils/realtime';
-import { startSheetAutoSyncCron } from './utils/sheetAutoSyncCron';
-import { startSheetWriteBackCron } from './utils/sheetWriteBackCron';
+import { startMetaLeadAutoSyncCron } from './utils/metaLeadAutoSyncCron';
 import { createGracefulShutdown } from './utils/gracefulShutdown';
 import {
   startMetaLeadWebhookWorker,
@@ -886,11 +885,9 @@ void sequelizeBootstrap.then(() => {
       swaggerUrl: `http://localhost:${listenPort}/api-docs`,
       websocketPath: `http://localhost:${listenPort}/socket.io`
     });
-    // HR Social Media: sheet → DB every 10 min; DB → sheet + stale reassign every 2 hours
-    startSheetAutoSyncCron();
-    startSheetWriteBackCron();
-    // Meta Lead Ads: process persisted leadgen webhook events (PostgreSQL-backed queue)
+    // Meta Lead Ads: webhook queue + recovery sync. Sheet auto-sync is retired.
     startMetaLeadWebhookWorker();
+    startMetaLeadAutoSyncCron();
     // Deepcall: optional periodic pull of employees / groups / roles / call logs (env-gated)
     startDeepcallSyncScheduler();
     // Pay Chrome launch and the Gmail TLS handshake now, not on the first approval email.

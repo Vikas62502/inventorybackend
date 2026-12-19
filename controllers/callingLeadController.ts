@@ -36,6 +36,10 @@ import {
   resolveCallingActionSource,
   loadUploadBatchMapByIds
 } from '../utils/callingQueueSocialFields';
+import {
+  callingAlertFields,
+  toCallingAlertNotification
+} from '../utils/callingAlertNotification';
 import { followUpStageApiFields, nextFollowUpStage } from '../utils/callingFollowUpStage';
 import {
   dedupeApprovedSyntheticsAgainstActions,
@@ -110,6 +114,17 @@ const CALLING_STUCK_RECLAIM_HOURS = Math.max(
   Number(process.env.CALLING_STUCK_ASSIGNMENT_HOURS || process.env.CALLING_IN_PROGRESS_TIMEOUT_HOURS || 4)
 );
 const POOL_UNASSIGNED_DEALER_ID = 'unassigned';
+
+const isCallingPoolAdmin = (row: { username?: string | null; role?: string | null }): boolean => {
+  const username = String(row.username || '')
+    .trim()
+    .toLowerCase();
+  const role = String(row.role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, '-');
+  return username === 'admin' || role === 'admin' || role === 'super-admin' || role === 'superadmin';
+};
 const CALLING_ACTION_FILTER_RANGES = ['daily', 'weekly', 'monthly', 'last_month', 'custom', 'all'] as const;
 const REPORT_ACTIONS = ['called', 'follow_up', 'not_interested', 'rescheduled'] as const;
 const ALLOWED_STATUS_CATEGORIES = [
@@ -3165,7 +3180,11 @@ const buildCallingLeadQueuePayload = async (
     actionAt: toIsoStringOrNull(assignment.actionAt),
     customer_note: lead?.customerNote || null,
     ...buildDealerQueueSocialFields(lead, uploadBatch),
-    ...buildLeadFormApiFields(lead)
+    ...buildLeadFormApiFields(lead),
+    ...callingAlertFields(
+      { ...buildDealerQueueSocialFields(lead, uploadBatch), nextFollowUpAt: assignment.nextFollowUpAt, status: assignment.status },
+      { followUp: String(assignment.status || '').toLowerCase() === 'rescheduled' }
+    )
   });
 };
 
@@ -4061,7 +4080,11 @@ const mapAssignmentRowsToQueueLeads = async (dealerId: string, rows: any[]) => {
         nextFollowUpAt: row.nextFollowUpAt,
         ...followUpStageApiFields(row.followUpStage),
         actionAt: row.actionAt,
-        ...buildDealerQueueSocialFields(lead, uploadBatch)
+        ...buildDealerQueueSocialFields(lead, uploadBatch),
+        ...callingAlertFields(
+          { ...buildDealerQueueSocialFields(lead, uploadBatch), leadSource: lead.leadSource },
+          { followUp: false }
+        )
       });
     })
     .filter(Boolean) as any[];
@@ -4069,6 +4092,11 @@ const mapAssignmentRowsToQueueLeads = async (dealerId: string, rows: any[]) => {
 
 /** §AT — detect social/sheet row from API echo fields (SPA isSocialMediaCallingLead). */
 const isSocialQueueLead = (row: any): boolean => {
+  if (row?.social === true) return true;
+  const leadSource = String(row?.leadSource || row?.lead_source || '')
+    .trim()
+    .toLowerCase();
+  if (leadSource === 'social_media' || leadSource === 'social') return true;
   if (row?.sheetSourceId || row?.sheet_source_id) return true;
   const sourceType = String(row?.sourceType || row?.source_type || '')
     .trim()
@@ -4207,7 +4235,11 @@ const mapAssignmentToScheduledLead = (
     ...followUpStageApiFields(row.followUpStage),
     status: 'rescheduled',
     uploadBatchId: row.lead?.batchId || null,
-    ...buildDealerQueueSocialFields(row.lead, uploadBatch)
+    ...buildDealerQueueSocialFields(row.lead, uploadBatch),
+    ...callingAlertFields(
+      { ...buildDealerQueueSocialFields(row.lead, uploadBatch), leadSource: row.lead?.leadSource },
+      { followUp: true }
+    )
   });
 };
 
@@ -4686,8 +4718,8 @@ const buildDealerQueueSnapshot = async (
       completed: counts.completedCount
     },
     scheduledLeads,
-    upcomingFollowUps: [],
-    rescheduledLeads: [],
+    upcomingFollowUps: scheduledLeads,
+    rescheduledLeads: scheduledLeads,
     recentActions,
     dialledActions,
     connectedActions,
@@ -4710,9 +4742,11 @@ const emptyCallingQueueSnapshot = () => ({
   scheduledCount: 0,
   completedCount: 0,
   counts: { pending: 0, queued: 0, scheduled: 0, completed: 0 },
-  scheduledLeads: [],
-  upcomingFollowUps: [],
-  rescheduledLeads: [],
+    scheduledLeads: [],
+    upcomingFollowUps: [],
+    rescheduledLeads: [],
+    newLeads: [],
+    notifications: [],
   recentActions: [],
   dialledActions: [],
   connectedActions: [],
@@ -5044,6 +5078,73 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
     res.status(500).json({
       success: false,
       error: { code: 'SYS_001', message: 'Failed to create custom calling lead' }
+    });
+  }
+};
+
+/** Read-only notification feed. Does not claim pool leads. */
+export const getDealerCallingNotifications = async (req: Request, res: Response): Promise<void> => {
+  applyNoCacheHeaders(res);
+  try {
+    const dealerId = await resolveDealerIdForQueue(req);
+    if (!dealerId) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'AUTH_003', message: 'User not authenticated' }
+      });
+      return;
+    }
+
+    const snapshot = await buildDealerQueueSnapshot(dealerId, 1, { allocate: false });
+    const newLeads = (Array.isArray(snapshot.pendingLeads) ? snapshot.pendingLeads : []).map((row: any) => ({
+      ...row,
+      ...callingAlertFields(row, { followUp: false })
+    }));
+    const followUps = (Array.isArray(snapshot.scheduledLeads) ? snapshot.scheduledLeads : []).map((row: any) => ({
+      ...row,
+      ...callingAlertFields(row, { followUp: true })
+    }));
+    const notifications = [
+      ...newLeads.map((row: any) => toCallingAlertNotification(row, false)),
+      ...followUps.map((row: any) => toCallingAlertNotification(row, true))
+    ];
+    const data = {
+      newLeads,
+      followUps,
+      notifications,
+      pendingLeads: newLeads,
+      leads: newLeads,
+      queue: newLeads,
+      scheduledLeads: followUps,
+      upcomingFollowUps: followUps,
+      lead: snapshot.lead,
+      currentLead: snapshot.currentLead
+    };
+    res.status(200).json({
+      success: true,
+      ...data,
+      data
+    });
+  } catch (error) {
+    logError('Get dealer calling notifications error — returning empty 200', error, {
+      dealerId: req.dealer?.id
+    });
+    const empty = {
+      newLeads: [],
+      followUps: [],
+      notifications: [],
+      pendingLeads: [],
+      leads: [],
+      queue: [],
+      scheduledLeads: [],
+      upcomingFollowUps: [],
+      lead: null,
+      currentLead: null
+    };
+    res.status(200).json({
+      success: true,
+      ...empty,
+      data: empty
     });
   }
 };
@@ -5840,9 +5941,10 @@ export const getHrDealersForAssignment = async (req: Request, res: Response): Pr
       isActive
     });
     const accessKey = parseAccessQueryFromReq(req) || 'quotation';
-    const eligible = accessKey === 'quotation'
+    const eligible = (accessKey === 'quotation'
       ? union
-      : union.filter((row) => hasListAccess(row, accessKey, { allowInactive: includeInactive }));
+      : union.filter((row) => hasListAccess(row, accessKey, { allowInactive: includeInactive }))
+    ).filter((row) => !isCallingPoolAdmin(row));
 
     const dealers = eligible.map((row) => ({
       id: row.id,
@@ -5897,7 +5999,7 @@ export const getHrDealersForAssignment = async (req: Request, res: Response): Pr
 export const getHrDealerAssignmentStats = async (_req: Request, res: Response): Promise<void> => {
   try {
     const union = await listQuotationAssignable({ isActive: true });
-    const eligibleDealers = union;
+    const eligibleDealers = union.filter((row) => !isCallingPoolAdmin(row));
 
     const counts = await DealerLeadAssignment.findAll({
       attributes: ['dealerId', 'status', [Sequelize.fn('COUNT', Sequelize.col('id')), 'count']],

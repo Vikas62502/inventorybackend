@@ -29,6 +29,9 @@ export const createMetaLeadAdsRouter = (
 
   router.get('/lead-forms', controller.listLeadForms);
   router.get('/lead-forms/:formId/leads', controller.listFormLeads);
+  router.get('/lead-forms/:formId/assignment', controller.getFormAssignment);
+  router.put('/lead-forms/:formId/assignment', controller.putFormAssignment);
+  router.post('/lead-forms/:formId/assign', controller.postFormAssign);
   router.post('/sync-leads', controller.syncMetaLeads);
   router.get('/page-auth', controller.pageAuth);
   router.get('/webhook-events/status', webhookEvents.status);

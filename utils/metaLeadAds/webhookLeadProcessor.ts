@@ -207,6 +207,14 @@ export const processClaimedLeadgenEvent = async (
     if (!mapped.adId && event.adId) mapped.adId = event.adId;
     mapped.formName = await findFormName(mapped.metaLeadId, mapped.formId);
     const result = await store.upsert(mapped);
+    try {
+      const { importMetaLeadIfFormEnabled } = await import('./callingImport');
+      await importMetaLeadIfFormEnabled(mapped.metaLeadId);
+    } catch (error) {
+      logWarn('Meta lead calling assign after webhook failed', {
+        reason: error instanceof Error ? error.message : 'assign_failed'
+      });
+    }
     return { status: 'processed', result };
   } catch (error) {
     return classifyStoreError(error);

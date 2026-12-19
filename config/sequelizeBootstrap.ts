@@ -1,10 +1,37 @@
 import sequelize from './database';
 import logger from './logger';
 
+/** Skip ALTER when the column already exists — IF NOT EXISTS still takes an exclusive lock. */
+const tableColumnMeta = async (
+  table: string,
+  column: string
+): Promise<{ character_maximum_length: number | null } | null> => {
+  const [rows] = await sequelize.query(
+    `SELECT character_maximum_length
+     FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = :table AND column_name = :column
+     LIMIT 1`,
+    { replacements: { table, column } }
+  );
+  return Array.isArray(rows) && rows[0] ? (rows[0] as { character_maximum_length: number | null }) : null;
+};
+
+const addColumnIfMissing = async (table: string, column: string, ddl: string): Promise<void> => {
+  if (await tableColumnMeta(table, column)) return;
+  await sequelize.query(ddl);
+};
+
+const quotationColumnMeta = (column: string) => tableColumnMeta('quotations', column);
+
+const addQuotationColumnIfMissing = async (column: string, ddl: string): Promise<void> => {
+  await addColumnIfMissing('quotations', column, ddl);
+};
+
 /** Accounts Proposal on admin approve. */
 const ensureQuotationProposalColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'proposal',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS proposal NUMERIC(14,2);'
     );
   } catch (error) {
@@ -16,10 +43,13 @@ const ensureQuotationProposalColumn = async (): Promise<void> => {
 /** Bank fees on loan / cash+loan. Cash stores 0. */
 const ensureBankFeesColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'bank_fees',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS bank_fees NUMERIC(14,2) DEFAULT 0;'
     );
-    await sequelize.query(
+    await addColumnIfMissing(
+      'office_outside_records',
+      'bank_fees',
       'ALTER TABLE office_outside_records ADD COLUMN IF NOT EXISTS bank_fees NUMERIC(14,2) NOT NULL DEFAULT 0;'
     );
   } catch (error) {
@@ -31,10 +61,13 @@ const ensureBankFeesColumns = async (): Promise<void> => {
 /** §DO — PI Upload “Send to uploaded” without a file (QT + OO). */
 const ensurePiMarkedUploadedColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'pi_marked_uploaded',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS pi_marked_uploaded BOOLEAN NOT NULL DEFAULT false;'
     );
-    await sequelize.query(
+    await addColumnIfMissing(
+      'office_outside_records',
+      'pi_marked_uploaded',
       'ALTER TABLE office_outside_records ADD COLUMN IF NOT EXISTS pi_marked_uploaded BOOLEAN NOT NULL DEFAULT false;'
     );
   } catch (error) {
@@ -47,6 +80,8 @@ const ensurePiMarkedUploadedColumns = async (): Promise<void> => {
 const ensureIfscColumnsWide = async (): Promise<void> => {
   const alterOne = async (col: string): Promise<void> => {
     try {
+      const meta = await quotationColumnMeta(col);
+      if (!meta || (meta.character_maximum_length != null && meta.character_maximum_length >= 32)) return;
       await sequelize.query(`ALTER TABLE quotations ALTER COLUMN "${col}" TYPE VARCHAR(32);`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -62,10 +97,12 @@ const ensureIfscColumnsWide = async (): Promise<void> => {
 /** Idempotent: Payment Management → Admin Installation release flags. */
 const ensureInstallationReleaseColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'installationReadyForInstaller',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationReadyForInstaller" BOOLEAN NOT NULL DEFAULT false;'
     );
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'installationReleasedAt',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationReleasedAt" TIMESTAMPTZ NULL;'
     );
   } catch (error) {
@@ -77,7 +114,8 @@ const ensureInstallationReleaseColumns = async (): Promise<void> => {
 /** Idempotent: keeps Sequelize model and DB in sync (avoids 500 on GET /api/quotations). */
 const ensureInstallationScheduledAtColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'installationScheduledAt',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationScheduledAt" DATE NULL;'
     );
   } catch (error) {
@@ -88,7 +126,8 @@ const ensureInstallationScheduledAtColumn = async (): Promise<void> => {
 
 const ensureSystemKwColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'system_kw',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS system_kw NUMERIC(10, 2) NULL;'
     );
   } catch (error) {
@@ -100,12 +139,10 @@ const ensureSystemKwColumn = async (): Promise<void> => {
 /** §BG — backfill only when the column is first added, so later unticks are not re-set on restart. */
 const ensureIncludeLithiumBatteryColumn = async (): Promise<void> => {
   try {
-    const [rows] = await sequelize.query(
-      `SELECT 1 FROM information_schema.columns
-       WHERE table_name = 'quotation_products' AND column_name = 'includeLithiumBattery'`
-    );
-    if ((rows as unknown[]).length > 0) return;
-    await sequelize.query(
+    if (await tableColumnMeta('quotation_products', 'includeLithiumBattery')) return;
+    await addColumnIfMissing(
+      'quotation_products',
+      'includeLithiumBattery',
       'ALTER TABLE quotation_products ADD COLUMN IF NOT EXISTS "includeLithiumBattery" BOOLEAN NOT NULL DEFAULT FALSE;'
     );
     await sequelize.query(
@@ -391,15 +428,45 @@ const ensureMetaLeadAdsTable = async (): Promise<void> => {
   }
 };
 
+/** Dealer pool per Meta lead form. Meta Lead Ads assignment replaces sheet pools. */
+const ensureMetaLeadFormAssignmentsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS meta_lead_form_assignments (
+        form_id VARCHAR(128) PRIMARY KEY,
+        form_name VARCHAR(255) NULL,
+        enabled BOOLEAN NOT NULL DEFAULT FALSE,
+        dealer_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        active_limit_per_dealer INTEGER NOT NULL DEFAULT 1,
+        batch_id VARCHAR(50) NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure meta_lead_form_assignments table', { message });
+  }
+};
+
 /** Meta form email + Q&A on calling_leads (§BW). rawPayload already exists on most DBs. */
 const ensureCallingLeadFormColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(`
-      ALTER TABLE calling_leads
-        ADD COLUMN IF NOT EXISTS email VARCHAR(256) NULL,
-        ADD COLUMN IF NOT EXISTS "formAnswers" JSONB NULL,
-        ADD COLUMN IF NOT EXISTS "rawPayload" JSONB NULL;
-    `);
+    await addColumnIfMissing(
+      'calling_leads',
+      'email',
+      'ALTER TABLE calling_leads ADD COLUMN IF NOT EXISTS email VARCHAR(256) NULL;'
+    );
+    await addColumnIfMissing(
+      'calling_leads',
+      'formAnswers',
+      'ALTER TABLE calling_leads ADD COLUMN IF NOT EXISTS "formAnswers" JSONB NULL;'
+    );
+    await addColumnIfMissing(
+      'calling_leads',
+      'rawPayload',
+      'ALTER TABLE calling_leads ADD COLUMN IF NOT EXISTS "rawPayload" JSONB NULL;'
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure calling_leads form columns', { message });
@@ -409,10 +476,11 @@ const ensureCallingLeadFormColumns = async (): Promise<void> => {
 /** Follow-up stage 1–7 on the dealer assignment. */
 const ensureCallingFollowUpStageColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(`
-      ALTER TABLE dealer_lead_assignments
-        ADD COLUMN IF NOT EXISTS follow_up_stage INTEGER NULL;
-    `);
+    await addColumnIfMissing(
+      'dealer_lead_assignments',
+      'follow_up_stage',
+      'ALTER TABLE dealer_lead_assignments ADD COLUMN IF NOT EXISTS follow_up_stage INTEGER NULL;'
+    );
     await sequelize.query(`
       UPDATE dealer_lead_assignments
          SET follow_up_stage = 1
@@ -428,10 +496,11 @@ const ensureCallingFollowUpStageColumn = async (): Promise<void> => {
 /** Custom calling lead dropdown (§DJ) — distinct from batch sourceType. */
 const ensureCallingLeadSourceColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(`
-      ALTER TABLE calling_leads
-        ADD COLUMN IF NOT EXISTS lead_source VARCHAR(40) NULL;
-    `);
+    await addColumnIfMissing(
+      'calling_leads',
+      'lead_source',
+      'ALTER TABLE calling_leads ADD COLUMN IF NOT EXISTS lead_source VARCHAR(40) NULL;'
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure calling_leads.lead_source column', { message });
@@ -475,7 +544,9 @@ const CALLING_ACTION_SOURCE_BACKFILL_SQL = `
 
 const ensureProductUnitColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addColumnIfMissing(
+      'products',
+      'unit',
       'ALTER TABLE products ADD COLUMN IF NOT EXISTS unit VARCHAR(50) NULL;'
     );
   } catch (error) {
@@ -498,7 +569,8 @@ const ensureInstallationTeamsSchema = async (): Promise<void> => {
         "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'installationTeamId',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationTeamId" VARCHAR(50) NULL;'
     );
   } catch (error) {
@@ -510,13 +582,19 @@ const ensureInstallationTeamsSchema = async (): Promise<void> => {
 /** Idempotent: Admin Users tab dashboard access JSONB. */
 const ensureUserAccessColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addColumnIfMissing(
+      'dealers',
+      'access',
       "ALTER TABLE dealers ADD COLUMN IF NOT EXISTS access JSONB NOT NULL DEFAULT '[]'::jsonb;"
     );
-    await sequelize.query(
+    await addColumnIfMissing(
+      'account_managers',
+      'access',
       "ALTER TABLE account_managers ADD COLUMN IF NOT EXISTS access JSONB NOT NULL DEFAULT '[]'::jsonb;"
     );
-    await sequelize.query(
+    await addColumnIfMissing(
+      'visitors',
+      'access',
       "ALTER TABLE visitors ADD COLUMN IF NOT EXISTS access JSONB NOT NULL DEFAULT '[]'::jsonb;"
     );
   } catch (error) {
@@ -543,14 +621,22 @@ const PROFILE_COLUMNS_SQL: Array<[string, string]> = [
 const ensureUnifiedUserProfileColumns = async (): Promise<void> => {
   try {
     for (const [name, type] of PROFILE_COLUMNS_SQL) {
-      await sequelize.query(
+      await addColumnIfMissing(
+        'account_managers',
+        name,
         `ALTER TABLE account_managers ADD COLUMN IF NOT EXISTS "${name}" ${type};`
       );
       if (name !== 'employeeId') {
-        await sequelize.query(`ALTER TABLE visitors ADD COLUMN IF NOT EXISTS "${name}" ${type};`);
+        await addColumnIfMissing(
+          'visitors',
+          name,
+          `ALTER TABLE visitors ADD COLUMN IF NOT EXISTS "${name}" ${type};`
+        );
       }
     }
-    await sequelize.query(
+    await addColumnIfMissing(
+      'visitors',
+      'emailVerified',
       'ALTER TABLE visitors ADD COLUMN IF NOT EXISTS "emailVerified" BOOLEAN NOT NULL DEFAULT false;'
     );
   } catch (error) {
@@ -1080,29 +1166,43 @@ const ensureApprovalOtpsTable = async (): Promise<void> => {
 /** §CC — stash OTP verifier on quotation between verify and approve (Status timeline). */
 const ensureApprovalOtpVerifiedColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'approvalOtpVerifiedBy',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "approvalOtpVerifiedBy" VARCHAR(20) NULL;'
     );
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'approvalOtpVerifiedAt',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "approvalOtpVerifiedAt" TIMESTAMPTZ NULL;'
     );
     // §CU — metering_step OTP audit (who verified the last forward metering step).
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'meteringOtpVerifiedByUserId',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "meteringOtpVerifiedByUserId" VARCHAR(64) NULL;'
     );
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'meteringOtpVerifiedAt',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "meteringOtpVerifiedAt" TIMESTAMPTZ NULL;'
     );
     // §CW — installation_submit OTP audit.
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'installationOtpVerifiedByUserId',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationOtpVerifiedByUserId" VARCHAR(64) NULL;'
     );
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'installationOtpVerifiedAt',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationOtpVerifiedAt" TIMESTAMPTZ NULL;'
     );
     // §CV — visit_action OTP audit.
-    await sequelize.query('ALTER TABLE visits ADD COLUMN IF NOT EXISTS "otpVerifiedBy" VARCHAR(64) NULL;');
-    await sequelize.query('ALTER TABLE visits ADD COLUMN IF NOT EXISTS "otpVerifiedAt" TIMESTAMPTZ NULL;');
+    await addColumnIfMissing(
+      'visits',
+      'otpVerifiedBy',
+      'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "otpVerifiedBy" VARCHAR(64) NULL;'
+    );
+    await addColumnIfMissing(
+      'visits',
+      'otpVerifiedAt',
+      'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "otpVerifiedAt" TIMESTAMPTZ NULL;'
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure approval OTP verified columns', { message });
@@ -1195,7 +1295,8 @@ const ensureSiteAdditionExpensesTable = async (): Promise<void> => {
 /** §84 — Quotation Ad Source (social | calling | custom | direct). */
 const ensureQuotationLeadSourceColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'lead_source',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS lead_source VARCHAR(32) NULL;'
     );
   } catch (error) {
@@ -1207,10 +1308,12 @@ const ensureQuotationLeadSourceColumn = async (): Promise<void> => {
 /** §CG — Admin Actions consent email Done state (proposal PDF). */
 const ensureConsentEmailSentColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'consentEmailSentAt',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "consentEmailSentAt" TIMESTAMPTZ NULL;'
     );
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'consentEmailSentTo',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "consentEmailSentTo" VARCHAR(255) NULL;'
     );
   } catch (error) {
@@ -1222,7 +1325,8 @@ const ensureConsentEmailSentColumns = async (): Promise<void> => {
 /** Dealer edit unlock when File login is already_login / login_now. */
 const ensureFileLoginDealerEditAccessColumn = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'fileLoginDealerEditAccess',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "fileLoginDealerEditAccess" BOOLEAN NULL DEFAULT FALSE;'
     );
   } catch (error) {
@@ -1234,10 +1338,12 @@ const ensureFileLoginDealerEditAccessColumn = async (): Promise<void> => {
 /** Free-text loan / cash collection status (Meter Installation Pending Update). */
 const ensureLoanCashStatusColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'loanStatus',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "loanStatus" TEXT NULL;'
     );
-    await sequelize.query(
+    await addQuotationColumnIfMissing(
+      'cashStatus',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "cashStatus" TEXT NULL;'
     );
   } catch (error) {
@@ -1249,14 +1355,20 @@ const ensureLoanCashStatusColumns = async (): Promise<void> => {
 /** Visit Complete Visit media — meter + visitor geotag + row diagram (distinct from site images). */
 const ensureVisitMeterGeotagColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addColumnIfMissing(
+      'visits',
+      'meterImage',
       'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "meterImage" VARCHAR(1000) NULL;'
     );
-    await sequelize.query(
+    await addColumnIfMissing(
+      'visits',
+      'geotagImage',
       'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "geotagImage" VARCHAR(1000) NULL;'
     );
     // §DE — Admin Completion details openability
-    await sequelize.query(
+    await addColumnIfMissing(
+      'visits',
+      'rowDiagramImage',
       'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "rowDiagramImage" VARCHAR(1000) NULL;'
     );
   } catch (error) {
@@ -1268,10 +1380,14 @@ const ensureVisitMeterGeotagColumns = async (): Promise<void> => {
 /** §DH — Earthing wire brand + size on quotation_products (VARCHAR(100), nullable). */
 const ensureEarthingWireColumns = async (): Promise<void> => {
   try {
-    await sequelize.query(
+    await addColumnIfMissing(
+      'quotation_products',
+      'earthingWireSize',
       'ALTER TABLE quotation_products ADD COLUMN IF NOT EXISTS "earthingWireSize" VARCHAR(100) NULL;'
     );
-    await sequelize.query(
+    await addColumnIfMissing(
+      'quotation_products',
+      'earthingWireBrand',
       'ALTER TABLE quotation_products ADD COLUMN IF NOT EXISTS "earthingWireBrand" VARCHAR(100) NULL;'
     );
   } catch (error) {
@@ -1344,6 +1460,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureCallingFollowUpStageColumn();
     await ensureMetaWebhookEventsTable();
     await ensureMetaLeadAdsTable();
+    await ensureMetaLeadFormAssignmentsTable();
     await ensureDeepcallCallReportsTable();
     await ensureDeepcallV2StoreTables();
     await ensureCreatedCallingAssignmentRemap();

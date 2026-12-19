@@ -11,6 +11,7 @@ import { rescheduleVisit, transferVisit } from '../controllers/visitController';
 import {
   getDealerCallingQueueCurrent,
   getDealerCallingQueueNext,
+  getDealerCallingNotifications,
   createDealerCustomCallingLead,
   claimDealerCallingLead,
   assignDealerCallingLead,
@@ -316,6 +317,8 @@ router.patch('/me/visits/:visitId/transfer', transferVisit);
 
 router.get('/me/calling-queue/next', getDealerCallingQueueNext);
 router.get('/me/calling-queue/current', getDealerCallingQueueCurrent);
+router.get('/me/calling-notifications', getDealerCallingNotifications);
+router.get('/me/calling-queue/notifications', getDealerCallingNotifications);
 // SPA fallback aliases (§15)
 router.get('/me/lead-queue/next', getDealerCallingQueueNext);
 router.get('/me/lead-queue/current', getDealerCallingQueueCurrent);
