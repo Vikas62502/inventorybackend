@@ -93,8 +93,10 @@ const handleSingleVisitUploadMultipart = (
   res: express.Response,
   next: express.NextFunction
 ): void => {
-  completeVisitUpload.single('file')(req, res, (err: unknown) => {
+  completeVisitUpload.any()(req, res, (err: unknown) => {
     if (!err) {
+      const files = Array.isArray(req.files) ? req.files : [];
+      (req as express.Request & { file?: Express.Multer.File }).file = files[0];
       next();
       return;
     }
@@ -122,7 +124,7 @@ const handleSingleVisitUploadMultipart = (
         success: false,
         error: {
           code: 'VALIDATION_ERROR',
-          message: 'Expected a single file field named "file"',
+          message: 'Expected one image file',
           details: [{ field: e.field || 'file', message: e.message }]
         }
       });

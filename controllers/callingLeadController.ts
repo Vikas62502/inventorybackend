@@ -11,7 +11,8 @@ import {
   User,
   sequelize
 } from '../models';
-import { Dealer } from '../models/index-quotation';
+import { Dealer, UserNotification } from '../models/index-quotation';
+import { formatUserNotification } from '../utils/userNotifications';
 import { logError, logInfo } from '../utils/loggerHelper';
 import { listQuotationAssignable } from '../utils/assignableQuotation';
 import {
@@ -5104,13 +5105,21 @@ export const getDealerCallingNotifications = async (req: Request, res: Response)
       ...row,
       ...callingAlertFields(row, { followUp: true })
     }));
+    const visitRows = await UserNotification.findAll({
+      where: { userId: dealerId, type: 'visit' },
+      order: [['createdAt', 'DESC']],
+      limit: 30
+    }).catch(() => []);
+    const visitAlerts = visitRows.map(formatUserNotification);
     const notifications = [
       ...newLeads.map((row: any) => toCallingAlertNotification(row, false)),
-      ...followUps.map((row: any) => toCallingAlertNotification(row, true))
+      ...followUps.map((row: any) => toCallingAlertNotification(row, true)),
+      ...visitAlerts
     ];
     const data = {
       newLeads,
       followUps,
+      visitAlerts,
       notifications,
       pendingLeads: newLeads,
       leads: newLeads,

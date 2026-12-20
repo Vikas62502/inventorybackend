@@ -27,6 +27,12 @@ import {
   findAssignableVisitor
 } from '../utils/assignableVisitors';
 import { hasAdminPanelAccess, hasVisitorReportsAccess } from '../utils/userAccess';
+import { customerFromVisitRecord, emitVisitUpdated } from '../utils/visitNotify';
+import {
+  prepareVisitImageForStorage,
+  resolveVisitUploadField,
+  VISIT_UPLOAD_FIELDS
+} from '../utils/visitImageUpload';
 
 const timeRangeRegex = /^([01]\d|2[0-3]):([0-5]\d)\s-\s([01]\d|2[0-3]):([0-5]\d)$/;
 const hhmmRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -126,6 +132,7 @@ const dedupeMediaUrls = (urls: string[]): string[] => {
 const mapVisitDetailPayload = async (visit: Visit): Promise<Record<string, unknown>> => {
   const vAny = visit as any;
   const assignments = vAny.assignments || [];
+  const customer = customerFromVisitRecord(vAny);
   const resolvedImages = await resolveMediaUrls(visit.images);
   const resolvedRowDiagramImage = await resolveMediaUrl((visit as any).rowDiagramImage);
   const resolvedMeterImage = await resolveMediaUrl((visit as any).meterImage || null);
@@ -201,6 +208,32 @@ const mapVisitDetailPayload = async (visit: Visit): Promise<Record<string, unkno
     visitors,
     otherVisitors: visitors,
     assignedVisitors: visitors,
+    quotationId: visit.quotationId || null,
+    dealerId: visit.dealerId,
+    customerName: customer.fullName || null,
+    customerMobile: customer.mobile || null,
+    customer: customer.fullName || customer.mobile
+      ? {
+          firstName: customer.firstName,
+          lastName: customer.lastName,
+          fullName: customer.fullName,
+          mobile: customer.mobile
+        }
+      : null,
+    quotation: vAny.quotation
+      ? {
+          id: vAny.quotation.id,
+          systemType: vAny.quotation.systemType,
+          finalAmount: Number(vAny.quotation.finalAmount || 0)
+        }
+      : null,
+    dealer: (vAny.quotation?.dealer || vAny.dealer)
+      ? {
+          id: (vAny.quotation?.dealer || vAny.dealer).id,
+          firstName: (vAny.quotation?.dealer || vAny.dealer).firstName,
+          lastName: (vAny.quotation?.dealer || vAny.dealer).lastName
+        }
+      : null,
     createdAt: visit.createdAt,
     updatedAt: visit.updatedAt
   };
@@ -255,11 +288,11 @@ export const uploadVisitMedia = async (req: Request, res: Response): Promise<voi
     const visit = await getAssignedVisitForVisitor(visitId, req, res);
     if (!visit) return;
 
-    const fieldName = typeof req.body?.field === 'string' ? req.body.field.trim() : '';
-    const file = req.file as Express.Multer.File | undefined;
-    const allowedFields = new Set(['images', 'rowDiagramImage', 'meterImage', 'geotagImage']);
+    const uploadedFiles = Array.isArray((req as any).files) ? ((req as any).files as Express.Multer.File[]) : [];
+    const file = (req.file as Express.Multer.File | undefined) || uploadedFiles[0];
+    const fieldName = resolveVisitUploadField(req.body as Record<string, unknown>, file?.fieldname);
 
-    if (!fieldName || !allowedFields.has(fieldName)) {
+    if (!fieldName || !VISIT_UPLOAD_FIELDS.has(fieldName)) {
       res.status(400).json({
         success: false,
         error: {
@@ -283,7 +316,8 @@ export const uploadVisitMedia = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    const key = await uploadFileToS3FromBuffer(file.buffer, file.originalname, 'visits');
+    const prepared = await prepareVisitImageForStorage(file);
+    const key = await uploadFileToS3FromBuffer(prepared.buffer, prepared.filename, 'visits');
     const storedValue = key;
     const usableUrl = (await resolveBrowsableMediaUrl(key)) || key;
     const urlKey = `${fieldName}Url`;
@@ -333,11 +367,60 @@ const parseVisitorIdFromBody = (body: Record<string, unknown>): string => {
   return '';
 };
 
-const canManageVisitQuotation = (req: Request, quotation: { dealerId?: string } | null): boolean => {
-  if (!quotation) return false;
+const canManageVisitQuotation = (
+  req: Request,
+  quotation: { dealerId?: string } | null,
+  visit?: { dealerId?: string } | null
+): boolean => {
   if (hasAdminPanelAccess(req) || req.dealer?.role === 'admin') return true;
+  if (req.dealer?.id && visit?.dealerId && String(req.dealer.id) === String(visit.dealerId)) return true;
+  if (!quotation) return false;
   if (req.dealer?.id && String(req.dealer.id) === String(quotation.dealerId)) return true;
   return false;
+};
+
+const assignmentIdsFromVisit = (visit: any): string[] =>
+  ((visit?.assignments || []) as Array<{ visitorId?: string }>)
+    .map((row) => String(row.visitorId || '').trim())
+    .filter(Boolean);
+
+const notifyVisitChange = async (
+  visitId: string,
+  action: 'assigned' | 'transferred' | 'rescheduled' | 'updated' | 'deleted',
+  previousAssigneeIds: string[] = []
+) => {
+  const visit = await Visit.findByPk(visitId, {
+    include: [
+      { model: VisitAssignment, as: 'assignments', required: false },
+      {
+        model: Quotation,
+        as: 'quotation',
+        required: false,
+        attributes: ['id', 'systemType', 'dealerId'],
+        include: [{ model: Customer, as: 'customer', required: false, attributes: ['firstName', 'lastName', 'mobile'] }]
+      }
+    ]
+  });
+  if (!visit && action !== 'deleted') return;
+  const source = (visit || {}) as any;
+  const customer = customerFromVisitRecord(source);
+  emitVisitUpdated({
+    action,
+    visitId,
+    dealerId: String(source.dealerId || ''),
+    quotationId: source.quotationId ? String(source.quotationId) : null,
+    assigneeIds: assignmentIdsFromVisit(source),
+    previousAssigneeIds,
+    customerName: customer.fullName,
+    customerMobile: customer.mobile,
+    visitDate: String(source.visitDate || ''),
+    visitTime: String(source.visitTime || ''),
+    location: String(source.location || ''),
+    locationLink: source.locationLink || null,
+    notes: source.notes || null,
+    status: String(source.status || ''),
+    systemSize: source.quotation?.systemType || null
+  });
 };
 
 const formatVisitVisitors = (assignments: any[]) =>
@@ -394,7 +477,10 @@ export const createVisit = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    const { quotationId, visitDate, visitTime, location, locationLink, notes } = req.body;
+    const quotationId = String(req.body.quotationId || '').trim();
+    const { visitDate, visitTime, location, locationLink, notes } = req.body;
+    const requestedCustomerName = String(req.body.customerName || '').trim();
+    const requestedCustomerMobile = String(req.body.customerMobile || '').trim();
     const visitorId = parseVisitorIdFromBody(req.body || {});
     if (!visitorId) {
       res.status(400).json({
@@ -421,16 +507,40 @@ export const createVisit = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    const quotationWhere: Record<string, unknown> = { id: quotationId };
-    if (req.dealer.role !== 'admin' && !hasAdminPanelAccess(req)) {
-      quotationWhere.dealerId = req.dealer.id;
-    }
-    const quotation = await Quotation.findOne({ where: quotationWhere });
+    let dealerId = req.dealer.id;
+    let customerName = requestedCustomerName;
+    let customerMobile = requestedCustomerMobile;
+    let quotation: InstanceType<typeof Quotation> | null = null;
 
-    if (!quotation) {
-      res.status(404).json({
+    if (quotationId) {
+      const quotationWhere: Record<string, unknown> = { id: quotationId };
+      if (req.dealer.role !== 'admin' && !hasAdminPanelAccess(req)) {
+        quotationWhere.dealerId = req.dealer.id;
+      }
+      quotation = await Quotation.findOne({
+        where: quotationWhere,
+        include: [{ model: Customer, as: 'customer', required: false, attributes: ['firstName', 'lastName', 'mobile'] }]
+      });
+
+      if (!quotation) {
+        res.status(404).json({
+          success: false,
+          error: { code: 'RES_001', message: 'Quotation not found' }
+        });
+        return;
+      }
+      dealerId = quotation.dealerId;
+      const quoteCustomer = (quotation as any).customer;
+      const quoteName = `${String(quoteCustomer?.firstName || '').trim()} ${String(quoteCustomer?.lastName || '').trim()}`.trim();
+      customerName = quoteName || customerName;
+      customerMobile = String(quoteCustomer?.mobile || '').trim() || customerMobile;
+    } else if (!customerName || !customerMobile) {
+      res.status(400).json({
         success: false,
-        error: { code: 'RES_001', message: 'Quotation not found' }
+        error: {
+          code: 'VAL_001',
+          message: 'Customer name and mobile are required when scheduling a visit without a quotation'
+        }
       });
       return;
     }
@@ -439,8 +549,10 @@ export const createVisit = async (req: Request, res: Response): Promise<void> =>
 
     const visit = await Visit.create({
       id: uuidv4(),
-      quotationId,
-      dealerId: quotation.dealerId,
+      quotationId: quotationId || null,
+      dealerId,
+      customerName: customerName || null,
+      customerMobile: customerMobile || null,
       visitDate,
       visitTime,
       location,
@@ -458,7 +570,8 @@ export const createVisit = async (req: Request, res: Response): Promise<void> =>
 
     const visitWithAssignments = await loadVisitWithAssignments(visit.id);
 
-    logInfo('Visit created', { visitId: visit.id, quotationId, dealerId: quotation.dealerId });
+    logInfo('Visit created', { visitId: visit.id, quotationId: quotationId || null, dealerId });
+    void notifyVisitChange(visit.id, 'assigned');
 
     const visitAny = visitWithAssignments as any;
     const formattedVisitors = formatVisitVisitors(visitAny?.assignments || []);
@@ -467,11 +580,27 @@ export const createVisit = async (req: Request, res: Response): Promise<void> =>
     delete visitData.assignments;
     const visitTimeFields = getVisitTimeFields(visitData.visitTime);
 
+    const createdCustomer = customerFromVisitRecord({
+      ...visitData,
+      quotation: quotation ? { customer: (quotation as any).customer } : null
+    });
+
     res.status(201).json({
       success: true,
       data: {
         ...visitData,
         ...visitTimeFields,
+        quotationId: visit.quotationId || null,
+        customerName: createdCustomer.fullName || null,
+        customerMobile: createdCustomer.mobile || null,
+        customer: createdCustomer.fullName || createdCustomer.mobile
+          ? {
+              firstName: createdCustomer.firstName,
+              lastName: createdCustomer.lastName,
+              fullName: createdCustomer.fullName,
+              mobile: createdCustomer.mobile
+            }
+          : null,
         visitors: formattedVisitors
       }
     });
@@ -519,8 +648,8 @@ export const transferVisit = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const quotation = await Quotation.findByPk(visit.quotationId);
-    if (!canManageVisitQuotation(req, quotation)) {
+    const quotation = visit.quotationId ? await Quotation.findByPk(visit.quotationId) : null;
+    if (!canManageVisitQuotation(req, quotation, visit)) {
       res.status(403).json({
         success: false,
         error: { code: 'AUTH_004', message: 'Insufficient permissions' }
@@ -558,6 +687,7 @@ export const transferVisit = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
+    const previousAssigneeIds = current.map((row) => String(row.visitorId || '').trim()).filter(Boolean);
     await VisitAssignment.destroy({ where: { visitId: visit.id } });
     await VisitAssignment.create({
       id: uuidv4(),
@@ -565,6 +695,7 @@ export const transferVisit = async (req: Request, res: Response): Promise<void> 
       visitorId: ensured.id,
       visitorName: assignable.fullName || ensured.fullName
     });
+    void notifyVisitChange(visit.id, 'transferred', previousAssigneeIds);
 
     if (reason) {
       const noteLine = `Transferred: ${reason}`;
@@ -750,12 +881,16 @@ export const getAllVisits = async (req: Request, res: Response): Promise<void> =
     }
 
     const page = parseInt(req.query.page as string) || 1;
-    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const limit = Math.min(parseInt(req.query.limit as string) || 20, 500);
     const offset = (page - 1) * limit;
     const status = req.query.status as string;
     const startDate = req.query.startDate as string;
     const endDate = req.query.endDate as string;
     const search = req.query.search as string;
+    const includeMedia =
+      String(req.query.includeMedia || req.query.include_media || '')
+        .trim()
+        .toLowerCase() === 'true';
 
     const where: any = { dealerId: req.dealer.id };
 
@@ -788,48 +923,61 @@ export const getAllVisits = async (req: Request, res: Response): Promise<void> =
         {
           model: Quotation,
           as: 'quotation',
+          required: false,
           include: [
             {
               model: Customer,
               as: 'customer',
+              required: false,
               attributes: ['id', 'firstName', 'lastName', 'mobile', 'email']
             }
           ],
           attributes: ['id', 'systemType', 'finalAmount']
+        },
+        {
+          model: Dealer,
+          as: 'dealer',
+          required: false,
+          attributes: ['id', 'firstName', 'lastName']
         }
       ],
-      limit,
-      offset,
-      order: [['visitDate', 'ASC'], ['visitTime', 'ASC']]
+      limit: search ? undefined : limit,
+      offset: search ? undefined : offset,
+      order: [['visitDate', 'ASC'], ['visitTime', 'ASC']],
+      distinct: true
     });
 
     // Filter by search if provided (search in customer name, location, quotation ID)
     let filteredVisits = visits.rows;
+    let matchedTotal = visits.count;
     if (search) {
       const searchLower = search.toLowerCase();
       filteredVisits = visits.rows.filter(v => {
         const vAny = v as any;
         const quotation = vAny.quotation;
-        const customer = quotation?.customer;
+        const customer = customerFromVisitRecord(vAny);
         return (
           v.location.toLowerCase().includes(searchLower) ||
-          quotation?.id?.toLowerCase().includes(searchLower) ||
-          customer?.firstName?.toLowerCase().includes(searchLower) ||
-          customer?.lastName?.toLowerCase().includes(searchLower) ||
-          `${customer?.firstName} ${customer?.lastName}`.toLowerCase().includes(searchLower)
+          String(quotation?.id || '').toLowerCase().includes(searchLower) ||
+          customer.firstName.toLowerCase().includes(searchLower) ||
+          customer.lastName.toLowerCase().includes(searchLower) ||
+          customer.fullName.toLowerCase().includes(searchLower) ||
+          customer.mobile.toLowerCase().includes(searchLower)
         );
       });
+      matchedTotal = filteredVisits.length;
+      filteredVisits = filteredVisits.slice(offset, offset + limit);
     }
 
     const formattedVisits = await Promise.all(filteredVisits.map(async (v) => {
       const vAny = v as any;
       const quotation = vAny.quotation;
-      const customer = quotation?.customer;
+      const customer = customerFromVisitRecord(vAny);
       const assignments = vAny.assignments || [];
-      const resolvedImages = await resolveMediaUrls(v.images);
-      const resolvedRowDiagramImage = await resolveMediaUrl((v as any).rowDiagramImage);
-      const resolvedMeterImage = await resolveMediaUrl((v as any).meterImage || null);
-      const resolvedGeotagImage = await resolveMediaUrl((v as any).geotagImage || null);
+      const resolvedImages = includeMedia ? await resolveMediaUrls(v.images) : [];
+      const resolvedRowDiagramImage = includeMedia ? await resolveMediaUrl((v as any).rowDiagramImage) : null;
+      const resolvedMeterImage = includeMedia ? await resolveMediaUrl((v as any).meterImage || null) : null;
+      const resolvedGeotagImage = includeMedia ? await resolveMediaUrl((v as any).geotagImage || null) : null;
 
       // Get full visitor details
       const visitors = assignments.map((a: any) => {
@@ -857,18 +1005,27 @@ export const getAllVisits = async (req: Request, res: Response): Promise<void> =
 
       return {
         id: v.id,
+        quotationId: v.quotationId || null,
+        dealerId: v.dealerId,
         quotation: quotation ? {
           id: quotation.id,
           systemType: quotation.systemType,
           finalAmount: Number(quotation.finalAmount)
         } : null,
-        customer: customer ? {
-          id: customer.id,
+        customer: customer.fullName || customer.mobile ? {
+          id: quotation?.customer?.id || null,
           firstName: customer.firstName,
           lastName: customer.lastName,
-          fullName: `${customer.firstName} ${customer.lastName}`,
+          fullName: customer.fullName,
           mobile: customer.mobile,
-          email: customer.email
+          email: quotation?.customer?.email || null
+        } : null,
+        customerName: customer.fullName || null,
+        customerMobile: customer.mobile || null,
+        dealer: vAny.dealer ? {
+          id: vAny.dealer.id,
+          firstName: vAny.dealer.firstName,
+          lastName: vAny.dealer.lastName
         } : null,
         visitDate: v.visitDate,
         ...getVisitTimeFields(v.visitTime),
@@ -908,9 +1065,9 @@ export const getAllVisits = async (req: Request, res: Response): Promise<void> =
         pagination: {
           page,
           limit,
-          total: search ? filteredVisits.length : visits.count,
-          totalPages: Math.ceil((search ? filteredVisits.length : visits.count) / limit),
-          hasNext: page < Math.ceil((search ? filteredVisits.length : visits.count) / limit),
+          total: matchedTotal,
+          totalPages: Math.ceil(matchedTotal / limit) || 1,
+          hasNext: page < Math.ceil(matchedTotal / limit),
           hasPrev: page > 1
         }
       }
@@ -949,6 +1106,32 @@ export const getVisitById = async (req: Request, res: Response): Promise<void> =
               attributes: ['id', 'username', 'firstName', 'lastName', 'email', 'mobile', 'employeeId', 'isActive']
             }
           ]
+        },
+        {
+          model: Quotation,
+          as: 'quotation',
+          required: false,
+          attributes: ['id', 'systemType', 'finalAmount', 'dealerId'],
+          include: [
+            {
+              model: Customer,
+              as: 'customer',
+              required: false,
+              attributes: ['id', 'firstName', 'lastName', 'mobile', 'email']
+            },
+            {
+              model: Dealer,
+              as: 'dealer',
+              required: false,
+              attributes: ['id', 'firstName', 'lastName']
+            }
+          ]
+        },
+        {
+          model: Dealer,
+          as: 'dealer',
+          required: false,
+          attributes: ['id', 'firstName', 'lastName']
         }
       ]
     });
@@ -1205,6 +1388,7 @@ export const approveVisit = async (req: Request, res: Response): Promise<void> =
     }
 
     await visit.update({ status: 'approved' });
+    void notifyVisitChange(visit.id, 'updated');
 
     res.json({
       success: true,
@@ -1282,11 +1466,15 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
     const geotagImageFile = (files.geotagImage || [])[0];
 
     const storedVisitImages = normalizeVisitMediaUrls(Array.isArray(visit.images) ? visit.images : []);
-    const existingImageUrls = existingImages !== undefined
-      ? normalizeVisitMediaUrls(existingImages)
-      : images !== undefined
-        ? normalizeVisitMediaUrls(images)
-      : storedVisitImages;
+    const payloadImages = existingImages !== undefined ? existingImages : images;
+    const normalizedPayloadImages = payloadImages !== undefined ? normalizeVisitMediaUrls(payloadImages) : [];
+    const payloadImageCount = payloadImages !== undefined ? parseExistingImages(payloadImages).length : 0;
+    const existingImageUrls =
+      payloadImages === undefined
+        ? storedVisitImages
+        : normalizedPayloadImages.length > 0 || payloadImageCount === 0
+          ? normalizedPayloadImages
+          : storedVisitImages;
     const uploadedImageUrls = imageFiles
       .map((file) => mediaRefFromUploadedFile(file))
       .filter((url): url is string => !!url);
@@ -1346,6 +1534,42 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
           code: 'VALIDATION_ERROR',
           message: 'Invalid numeric fields in complete visit payload',
           details: invalidNumericFields
+        }
+      });
+      return;
+    }
+
+    const nextLengthForCheck = parsedLength ?? (visit.length != null ? Number(visit.length) : undefined);
+    const nextWidthForCheck = parsedWidth ?? (visit.width != null ? Number(visit.width) : undefined);
+    const missingCompleteFields: Array<{ field: string; message: string }> = [];
+    if (!(typeof nextLengthForCheck === 'number' && nextLengthForCheck > 0)) {
+      missingCompleteFields.push({ field: 'length', message: 'length is required' });
+    }
+    if (!(typeof nextWidthForCheck === 'number' && nextWidthForCheck > 0)) {
+      missingCompleteFields.push({ field: 'width', message: 'width is required' });
+    }
+    if (!(typeof parsedBackLegFeet === 'number' && parsedBackLegFeet > 0)) {
+      missingCompleteFields.push({ field: 'backLegFeet', message: 'backLegFeet is required' });
+    }
+    if (!(typeof parsedFrontLegFeet === 'number' && parsedFrontLegFeet > 0)) {
+      missingCompleteFields.push({ field: 'frontLegFeet', message: 'frontLegFeet is required' });
+    }
+    if (mergedImages.length === 0) {
+      missingCompleteFields.push({ field: 'images', message: 'At least one site image is required' });
+    }
+    if (!meterImageUrl) {
+      missingCompleteFields.push({ field: 'meterImage', message: 'Meter image is required' });
+    }
+    if (!geotagImageUrl) {
+      missingCompleteFields.push({ field: 'geotagImage', message: 'Geotag image is required' });
+    }
+    if (missingCompleteFields.length > 0) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: missingCompleteFields.map((row) => row.message).join('. '),
+          details: missingCompleteFields
         }
       });
       return;
@@ -1436,6 +1660,7 @@ export const completeVisit = async (req: Request, res: Response): Promise<void> 
       notes: nextNotes
     });
     await visit.reload();
+    void notifyVisitChange(visit.id, 'updated');
 
     const responseImages = await resolveMediaUrls(visit.images);
     const responseRowDiagramImage = await resolveMediaUrl((visit as any).rowDiagramImage);
@@ -1518,6 +1743,7 @@ export const markVisitIncomplete = async (req: Request, res: Response): Promise<
       status: 'incomplete',
       rejectionReason: reason
     });
+    void notifyVisitChange(visit.id, 'updated');
 
     res.json({
       success: true,
@@ -1622,6 +1848,7 @@ export const rescheduleVisit = async (req: Request, res: Response): Promise<void
 
     await visit.update(updatePayload);
     await visit.reload();
+    void notifyVisitChange(visit.id, 'rescheduled');
 
     res.json({
       success: true,
@@ -1684,6 +1911,7 @@ export const rejectVisit = async (req: Request, res: Response): Promise<void> =>
       status: 'rejected',
       rejectionReason
     });
+    void notifyVisitChange(visit.id, 'updated');
 
     res.json({
       success: true,
@@ -1726,17 +1954,12 @@ export const patchVisitSiteDimensions = async (req: Request, res: Response): Pro
     }
 
     const quotation = (visit as any).quotation as InstanceType<typeof Quotation> | null;
-    if (!quotation) {
-      res.status(404).json({
-        success: false,
-        error: { code: 'RES_001', message: 'Quotation not found' }
-      });
-      return;
-    }
 
     let allowed = false;
     if (req.dealer) {
       allowed = req.dealer.role === 'admin' || visit.dealerId === req.dealer.id;
+    } else if (!quotation) {
+      allowed = false;
     } else if (req.user?.role === 'installer') {
       allowed =
         quotation.status === 'approved' &&
@@ -1779,6 +2002,7 @@ export const patchVisitSiteDimensions = async (req: Request, res: Response): Pro
 
     await visit.update(updates);
     await visit.reload();
+    void notifyVisitChange(visit.id, 'updated');
 
     const resolvedImages = await resolveMediaUrls(visit.images);
     const resolvedRowDiagramImage = await resolveMediaUrl((visit as any).rowDiagramImage);
@@ -1839,7 +2063,10 @@ export const deleteVisit = async (req: Request, res: Response): Promise<void> =>
 
     const { visitId } = req.params;
     const visit = await Visit.findByPk(visitId, {
-      include: [{ model: Quotation, as: 'quotation' }]
+      include: [
+        { model: Quotation, as: 'quotation', required: false },
+        { model: VisitAssignment, as: 'assignments', required: false }
+      ]
     });
 
     if (!visit) {
@@ -1858,7 +2085,39 @@ export const deleteVisit = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
+    const deletedSnapshot = {
+      id: visit.id,
+      dealerId: visit.dealerId,
+      quotationId: visit.quotationId,
+      customerName: visit.customerName,
+      customerMobile: visit.customerMobile,
+      visitDate: visit.visitDate,
+      visitTime: visit.visitTime,
+      location: visit.location,
+      locationLink: visit.locationLink,
+      notes: visit.notes,
+      status: visit.status
+    };
+    const previousAssigneeIds = ((visit as any).assignments || [])
+      .map((row: { visitorId?: string }) => String(row.visitorId || '').trim())
+      .filter(Boolean);
     await visit.destroy();
+    emitVisitUpdated({
+      action: 'deleted',
+      visitId: deletedSnapshot.id,
+      dealerId: String(deletedSnapshot.dealerId || ''),
+      quotationId: deletedSnapshot.quotationId ? String(deletedSnapshot.quotationId) : null,
+      assigneeIds: [],
+      previousAssigneeIds,
+      customerName: String(deletedSnapshot.customerName || ''),
+      customerMobile: String(deletedSnapshot.customerMobile || ''),
+      visitDate: String(deletedSnapshot.visitDate || ''),
+      visitTime: String(deletedSnapshot.visitTime || ''),
+      location: String(deletedSnapshot.location || ''),
+      locationLink: deletedSnapshot.locationLink || null,
+      notes: deletedSnapshot.notes || null,
+      status: 'deleted'
+    });
 
     res.json({
       success: true,

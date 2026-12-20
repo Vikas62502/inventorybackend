@@ -24,6 +24,7 @@ import SubvendorBill from './SubvendorBill';
 import OfficeOutsideRecord from './OfficeOutsideRecord';
 import OfficeOutsideLedger from './OfficeOutsideLedger';
 import ApprovalOtp from './ApprovalOtp';
+import UserNotification from './UserNotification';
 
 // ================================================================================
 // DEALER ASSOCIATIONS
@@ -150,6 +151,7 @@ export {
   SubvendorBill,
   OfficeOutsideRecord,
   OfficeOutsideLedger,
-  ApprovalOtp
+  ApprovalOtp,
+  UserNotification
 };
 

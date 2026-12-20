@@ -1377,6 +1377,52 @@ const ensureVisitMeterGeotagColumns = async (): Promise<void> => {
   }
 };
 
+/** Dealer visits without a quotation store the customer on the visit row. */
+const ensureVisitOptionalQuotationColumns = async (): Promise<void> => {
+  try {
+    await sequelize.query('ALTER TABLE visits ALTER COLUMN "quotationId" DROP NOT NULL;');
+    await addColumnIfMissing(
+      'visits',
+      'customerName',
+      'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "customerName" VARCHAR(200) NULL;'
+    );
+    await addColumnIfMissing(
+      'visits',
+      'customerMobile',
+      'ALTER TABLE visits ADD COLUMN IF NOT EXISTS "customerMobile" VARCHAR(20) NULL;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure visits optional quotation columns', { message });
+  }
+};
+
+/** Inbox rows so visit, lead, and follow-up alerts stay available as separate notifications. */
+const ensureUserNotificationsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS user_notifications (
+        id VARCHAR(180) PRIMARY KEY,
+        "userId" VARCHAR(64) NOT NULL,
+        type VARCHAR(32) NOT NULL,
+        title VARCHAR(240) NOT NULL,
+        body TEXT NOT NULL,
+        "visitId" VARCHAR(64) NULL,
+        payload JSONB NULL,
+        read BOOLEAN NOT NULL DEFAULT FALSE,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS user_notifications_user_created_idx ON user_notifications ("userId", "createdAt" DESC);'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure user_notifications table', { message });
+  }
+};
+
 /** §DH — Earthing wire brand + size on quotation_products (VARCHAR(100), nullable). */
 const ensureEarthingWireColumns = async (): Promise<void> => {
   try {
@@ -1475,6 +1521,8 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureFileLoginDealerEditAccessColumn();
     await ensureLoanCashStatusColumns();
     await ensureVisitMeterGeotagColumns();
+    await ensureVisitOptionalQuotationColumns();
+    await ensureUserNotificationsTable();
     logger.info('PostgreSQL database connected successfully');
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

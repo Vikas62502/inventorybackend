@@ -91,9 +91,27 @@ export const applyVisitListNoCacheHeaders = (res: Response) => {
   res.set('Expires', '0');
 };
 
+const resolveListedCustomer = (visit: any) => {
+  const quotationCustomer = visit?.quotation?.customer;
+  const storedName = toSafeVisitString(visit?.customerName).trim();
+  const storedMobile = toSafeVisitString(visit?.customerMobile).trim();
+  const quoteFirst = toSafeVisitString(quotationCustomer?.firstName).trim();
+  const quoteLast = toSafeVisitString(quotationCustomer?.lastName).trim();
+  const storedParts = storedName.split(/\s+/).filter(Boolean);
+  const firstName = quoteFirst || storedParts[0] || '';
+  const lastName = quoteLast || storedParts.slice(1).join(' ');
+  const mobile = toSafeVisitString(quotationCustomer?.mobile).trim() || storedMobile;
+  return {
+    firstName,
+    lastName,
+    mobile,
+    fullName: `${firstName} ${lastName}`.trim() || storedName || null
+  };
+};
+
 const buildAdminVisitReportCore = (visit: any) => {
   const quotation = visit.quotation;
-  const customer = quotation?.customer;
+  const customer = resolveListedCustomer(visit);
   const dealer = quotation?.dealer ?? visit.dealer;
   const assignments = visit.assignments || [];
   const timeFields = parseVisitTimeFields(visit.visitTime);
@@ -111,13 +129,13 @@ const buildAdminVisitReportCore = (visit: any) => {
     status: normalizeVisitStatus(visit.status),
     visitors: mapVisitAssignmentSummary(assignments),
     customer: {
-      firstName: toSafeVisitString(customer?.firstName),
-      lastName: toSafeVisitString(customer?.lastName),
-      mobile: toSafeVisitString(customer?.mobile),
-      fullName:
-        `${toSafeVisitString(customer?.firstName)} ${toSafeVisitString(customer?.lastName)}`.trim() ||
-        null
+      firstName: customer.firstName,
+      lastName: customer.lastName,
+      mobile: customer.mobile,
+      fullName: customer.fullName
     },
+    customerName: customer.fullName,
+    customerMobile: customer.mobile,
     dealer: dealer
       ? {
           id: dealer.id,
@@ -166,7 +184,7 @@ export const formatAdminVisitReportRow = async (visit: any): Promise<Record<stri
 /** Completion payload for GET /quotations/{id}/visits and Details modal (§Z.11). */
 export const formatVisitCompletionPayload = async (visit: any): Promise<Record<string, unknown>> => {
   const quotation = visit.quotation;
-  const customer = quotation?.customer;
+  const customer = resolveListedCustomer(visit);
   const dealer = quotation?.dealer ?? visit.dealer;
   const assignments = visit.assignments || [];
   const timeFields = parseVisitTimeFields(visit.visitTime);
@@ -258,13 +276,13 @@ export const formatVisitCompletionPayload = async (visit: any): Promise<Record<s
     otherVisitors: visitors,
     assignedVisitors: visitors,
     customer: {
-      firstName: toSafeVisitString(customer?.firstName),
-      lastName: toSafeVisitString(customer?.lastName),
-      mobile: toSafeVisitString(customer?.mobile),
-      fullName:
-        `${toSafeVisitString(customer?.firstName)} ${toSafeVisitString(customer?.lastName)}`.trim() ||
-        null
+      firstName: customer.firstName,
+      lastName: customer.lastName,
+      mobile: customer.mobile,
+      fullName: customer.fullName
     },
+    customerName: customer.fullName,
+    customerMobile: customer.mobile,
     dealer: dealer
       ? {
           id: dealer.id,
@@ -282,8 +300,8 @@ export const visitMatchesAdminSearch = (visit: any, searchRaw: string): boolean 
   if (!search) return true;
 
   const quotation = visit.quotation;
-  const customer = quotation?.customer;
-  const dealer = quotation?.dealer;
+  const customer = resolveListedCustomer(visit);
+  const dealer = quotation?.dealer ?? visit.dealer;
   const assignments = visit.assignments || [];
 
   const haystack = [
@@ -291,9 +309,11 @@ export const visitMatchesAdminSearch = (visit: any, searchRaw: string): boolean 
     visit.quotationId,
     visit.location,
     quotation?.id,
-    customer?.firstName,
-    customer?.lastName,
-    customer?.mobile,
+    customer.firstName,
+    customer.lastName,
+    customer.mobile,
+    visit.customerName,
+    visit.customerMobile,
     dealer?.firstName,
     dealer?.lastName,
     ...assignments.map((a: any) => a.visitorName),

@@ -6,6 +6,7 @@ import { logError } from '../utils/loggerHelper';
 import { resolveBrowsableMediaUrl, resolveBrowsableMediaUrls } from '../utils/s3Service';
 import { VISIT_MEDIA_PRESIGN_TTL_SECONDS } from '../utils/visitApiFormat';
 import { assignmentVisitorIdsForRequest } from '../utils/assignableVisitors';
+import { customerFromVisitRecord } from '../utils/visitNotify';
 
 const toSafeString = (value: unknown): string => {
   if (typeof value === 'string') return value;
@@ -184,17 +185,26 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
         {
           model: Quotation,
           as: 'quotation',
+          required: false,
           include: [
             {
               model: Customer,
-              as: 'customer'
+              as: 'customer',
+              required: false
             },
             {
               model: Dealer,
               as: 'dealer',
+              required: false,
               attributes: ['id', 'firstName', 'lastName']
             }
           ]
+        },
+        {
+          model: Dealer,
+          as: 'dealer',
+          required: false,
+          attributes: ['id', 'firstName', 'lastName']
         }
       ],
       order: [['visitDate', 'ASC'], ['visitTime', 'ASC']]
@@ -206,19 +216,20 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
       filteredVisits = visits.filter(v => {
         const vAny = v as any;
         const quotation = vAny.quotation;
-        const customer = quotation?.customer;
+        const customer = customerFromVisitRecord(vAny);
         const searchLower = search.toLowerCase();
         const location = toSafeString(v.location).toLowerCase();
         const quotationId = toSafeString(quotation?.id).toLowerCase();
-        const firstName = toSafeString(customer?.firstName).toLowerCase();
-        const lastName = toSafeString(customer?.lastName).toLowerCase();
-        const fullName = `${firstName} ${lastName}`.trim();
+        const firstName = customer.firstName.toLowerCase();
+        const lastName = customer.lastName.toLowerCase();
+        const fullName = customer.fullName.toLowerCase();
         return (
           location.includes(searchLower) ||
           quotationId.includes(searchLower) ||
           firstName.includes(searchLower) ||
           lastName.includes(searchLower) ||
-          fullName.includes(searchLower)
+          fullName.includes(searchLower) ||
+          customer.mobile.toLowerCase().includes(searchLower)
         );
       });
     }
@@ -231,28 +242,36 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
     const formattedVisits = await Promise.all(filteredVisits.map(async (v) => {
       const vAny = v as any;
       const quotation = vAny.quotation;
-      const customer = quotation?.customer;
+      const customer = customerFromVisitRecord(vAny);
+      const quoteCustomer = quotation?.customer;
+      const dealer = quotation?.dealer || vAny.dealer;
       const assignments = vAny.assignments || [];
       const timeFields = parseVisitTimeFields(v.visitTime);
-      const safeQuotation = {
-        id: toSafeString(quotation?.id),
-        ...(siteAdditionByQuotationId.get(String(quotation?.id || '')) || buildSiteAdditionApiFields({}))
-      };
+      const safeQuotation = quotation?.id
+        ? {
+            id: toSafeString(quotation.id),
+            ...(siteAdditionByQuotationId.get(String(quotation.id)) || buildSiteAdditionApiFields({}))
+          }
+        : null;
       const safeCustomer = {
-        firstName: toSafeString(customer?.firstName),
-        lastName: toSafeString(customer?.lastName),
-        mobile: toSafeString(customer?.mobile),
-        email: toSafeString(customer?.email)
+        firstName: customer.firstName,
+        lastName: customer.lastName,
+        mobile: customer.mobile,
+        email: toSafeString(quoteCustomer?.email),
+        fullName: customer.fullName
       };
 
       const baseVisit = {
         id: v.id,
+        quotationId: v.quotationId || null,
         quotation: safeQuotation,
         customer: safeCustomer,
-        dealer: quotation?.dealer ? {
-          id: quotation.dealer.id,
-          firstName: quotation.dealer.firstName,
-          lastName: quotation.dealer.lastName
+        customerName: customer.fullName || null,
+        customerMobile: customer.mobile || null,
+        dealer: dealer ? {
+          id: dealer.id,
+          firstName: dealer.firstName,
+          lastName: dealer.lastName
         } : null,
         visitDate: v.visitDate || '',
         visitTime: timeFields.visitTime,
@@ -277,20 +296,22 @@ export const getAssignedVisits = async (req: Request, res: Response): Promise<vo
       const resolvedGeotagImage = await resolveMediaUrl(vAny.geotagImage || null);
       return {
         ...baseVisit,
-        quotation: {
-          ...safeQuotation,
-          systemType: toSafeString(quotation?.systemType),
-          finalAmount: Number(quotation?.finalAmount || 0),
-          createdAt: quotation?.createdAt || null,
-          customer: safeCustomer
-        },
+        quotation: safeQuotation
+          ? {
+              ...safeQuotation,
+              systemType: toSafeString(quotation?.systemType),
+              finalAmount: Number(quotation?.finalAmount || 0),
+              createdAt: quotation?.createdAt || null,
+              customer: safeCustomer
+            }
+          : null,
         customer: {
           ...safeCustomer,
           address: {
-            street: toSafeString(customer?.streetAddress),
-            city: toSafeString(customer?.city),
-            state: toSafeString(customer?.state),
-            pincode: toSafeString(customer?.pincode)
+            street: toSafeString(quoteCustomer?.streetAddress),
+            city: toSafeString(quoteCustomer?.city),
+            state: toSafeString(quoteCustomer?.state),
+            pincode: toSafeString(quoteCustomer?.pincode)
           }
         },
         notes: toSafeString(v.notes),
@@ -359,10 +380,12 @@ export const getVisitorStatistics = async (req: Request, res: Response): Promise
         {
           model: Quotation,
           as: 'quotation',
+          required: false,
           include: [
             {
               model: Customer,
-              as: 'customer'
+              as: 'customer',
+              required: false
             }
           ]
         }
@@ -401,11 +424,8 @@ export const getVisitorStatistics = async (req: Request, res: Response): Promise
     const upcomingVisits = await Promise.all(
       upcomingVisitsData.map(async (v) => {
         const vAny = v as any;
-        const quotation = vAny.quotation;
-        const customer = quotation?.customer;
-        const customerName = customer 
-          ? `${customer.firstName} ${customer.lastName}`
-          : 'Unknown Customer';
+        const customer = customerFromVisitRecord(vAny);
+        const customerName = customer.fullName || 'Unknown Customer';
 
         return {
           id: v.id,

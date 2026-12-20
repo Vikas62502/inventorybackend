@@ -114,8 +114,19 @@ const normalizeVisitTimeFields = (
   };
 };
 
+const emptyToUndefined = (value: unknown) => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string' && value.trim() === '') return undefined;
+  return value;
+};
+
 export const createVisitSchema = z.object({
-  quotationId: z.string().min(1),
+  quotationId: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  quotation_id: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  customerName: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  customer_name: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  customerMobile: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  customer_mobile: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   visitDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   visitTime: z.string().optional(),
   visitStartTime: z.string().optional(),
@@ -145,9 +156,33 @@ export const createVisitSchema = z.object({
       message: 'Exactly one visitor is required'
     });
   }
+  const quotationId = String(data.quotationId || data.quotation_id || '').trim();
+  if (!quotationId) {
+    const customerName = String(data.customerName || data.customer_name || '').trim();
+    const customerMobile = String(data.customerMobile || data.customer_mobile || '').trim();
+    if (!customerName) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customerName'],
+        message: 'Customer name is required when the visit has no quotation'
+      });
+    }
+    if (!customerMobile) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customerMobile'],
+        message: 'Customer mobile is required when the visit has no quotation'
+      });
+    }
+  }
 }).transform((data, ctx) => {
   const normalized = normalizeVisitTimeFields(data, ctx, true);
-  return normalized ? { ...data, ...normalized } : data;
+  const quotationId = String(data.quotationId || data.quotation_id || '').trim() || undefined;
+  const customerName = String(data.customerName || data.customer_name || '').trim() || undefined;
+  const customerMobile = String(data.customerMobile || data.customer_mobile || '').trim() || undefined;
+  return normalized
+    ? { ...data, ...normalized, quotationId, customerName, customerMobile }
+    : { ...data, quotationId, customerName, customerMobile };
 }).refine((data) => {
   // If locationLink is provided and not empty, it must be a valid URL
   if (data.locationLink && data.locationLink.trim() !== '') {
@@ -175,24 +210,53 @@ const optionalPositiveNumberFromBody = z.preprocess((value) => {
   return value;
 }, positiveNumberFromBody.optional());
 
-export const completeVisitSchema = z.object({
-  length: optionalPositiveNumberFromBody,
-  width: optionalPositiveNumberFromBody,
-  height: optionalPositiveNumberFromBody,
-  unit: z.enum(['feet', 'cm']).optional(),
-  backLegFeet: positiveNumberFromBody,
-  midLegFeet: optionalPositiveNumberFromBody,
-  frontLegFeet: positiveNumberFromBody,
-  images: z.union([z.array(z.string()), z.string()]).optional(),
-  rowDiagramImage: z.string().optional(),
-  meterImage: z.string().optional(),
-  geotagImage: z.string().optional(),
-  existingImages: z.union([z.array(z.string()), z.string()]).optional(),
-  existingRowDiagramImage: z.string().optional(),
-  existingMeterImage: z.string().optional(),
-  existingGeotagImage: z.string().optional(),
-  notes: z.string().optional()
-});
+const mergeCompleteVisitBody = (raw: unknown): unknown => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const o = raw as Record<string, unknown>;
+  return {
+    ...o,
+    backLegFeet: o.backLegFeet ?? o.back_leg_feet,
+    midLegFeet: o.midLegFeet ?? o.mid_leg_feet,
+    frontLegFeet: o.frontLegFeet ?? o.front_leg_feet,
+    rowDiagramImage: o.rowDiagramImage ?? o.row_diagram_image ?? o.rowDiagram ?? o.row_diagram,
+    meterImage: o.meterImage ?? o.meter_image,
+    geotagImage:
+      o.geotagImage ??
+      o.geotag_image ??
+      o.visitorGeotagImage ??
+      o.visitor_geotag_image ??
+      o.visitorPersonImage ??
+      o.visitor_person_image,
+    existingImages: o.existingImages ?? o.existing_images ?? o.existingImagesJson ?? o.existing_images_json,
+    existingRowDiagramImage: o.existingRowDiagramImage ?? o.existing_row_diagram_image,
+    existingMeterImage: o.existingMeterImage ?? o.existing_meter_image,
+    existingGeotagImage:
+      o.existingGeotagImage ?? o.existing_geotag_image ?? o.existingVisitorGeotagImage ?? o.existing_visitor_geotag_image,
+    images: o.images ?? o.siteImages ?? o.site_images
+  };
+};
+
+export const completeVisitSchema = z.preprocess(
+  mergeCompleteVisitBody,
+  z.object({
+    length: optionalPositiveNumberFromBody,
+    width: optionalPositiveNumberFromBody,
+    height: optionalPositiveNumberFromBody,
+    unit: z.enum(['feet', 'cm']).optional(),
+    backLegFeet: optionalPositiveNumberFromBody,
+    midLegFeet: optionalPositiveNumberFromBody,
+    frontLegFeet: optionalPositiveNumberFromBody,
+    images: z.union([z.array(z.string()), z.string()]).optional(),
+    rowDiagramImage: z.string().optional(),
+    meterImage: z.string().optional(),
+    geotagImage: z.string().optional(),
+    existingImages: z.union([z.array(z.string()), z.string()]).optional(),
+    existingRowDiagramImage: z.string().optional(),
+    existingMeterImage: z.string().optional(),
+    existingGeotagImage: z.string().optional(),
+    notes: z.string().optional()
+  })
+);
 
 export const incompleteVisitSchema = z.object({
   reason: z.string().min(1, 'Reason is required')

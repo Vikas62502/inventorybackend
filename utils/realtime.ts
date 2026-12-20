@@ -124,7 +124,8 @@ export const realtimeEvents = {
   backendMutation: 'backend:mutation',
   dealerDirectoryUpdated: 'dealer:directory-updated',
   callingActionsUpdated: 'calling:actions-updated',
-  callingUploadsUpdated: 'calling:uploads-updated'
+  callingUploadsUpdated: 'calling:uploads-updated',
+  visitUpdated: 'visit:updated'
 } as const;
 
 export const emitRealtime = (event: string, payload: unknown, room?: string | string[]): void => {

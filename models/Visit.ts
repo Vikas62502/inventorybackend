@@ -3,8 +3,10 @@ import sequelize from '../config/database';
 
 interface VisitAttributes {
   id: string;
-  quotationId: string;
+  quotationId: string | null;
   dealerId: string;
+  customerName?: string | null;
+  customerMobile?: string | null;
   visitDate: Date;
   visitTime: string;
   location: string;
@@ -30,12 +32,14 @@ interface VisitAttributes {
   updatedAt?: Date;
 }
 
-interface VisitCreationAttributes extends Optional<VisitAttributes, 'id' | 'locationLink' | 'notes' | 'status' | 'feedback' | 'rejectionReason' | 'length' | 'width' | 'height' | 'images' | 'rowDiagramImage' | 'meterImage' | 'geotagImage' | 'unit' | 'backLegFeet' | 'midLegFeet' | 'frontLegFeet' | 'createdAt' | 'updatedAt'> {}
+interface VisitCreationAttributes extends Optional<VisitAttributes, 'id' | 'quotationId' | 'customerName' | 'customerMobile' | 'locationLink' | 'notes' | 'status' | 'feedback' | 'rejectionReason' | 'length' | 'width' | 'height' | 'images' | 'rowDiagramImage' | 'meterImage' | 'geotagImage' | 'unit' | 'backLegFeet' | 'midLegFeet' | 'frontLegFeet' | 'createdAt' | 'updatedAt'> {}
 
 class Visit extends Model<VisitAttributes, VisitCreationAttributes> implements VisitAttributes {
   public id!: string;
-  public quotationId!: string;
+  public quotationId!: string | null;
   public dealerId!: string;
+  public customerName!: string | null;
+  public customerMobile!: string | null;
   public visitDate!: Date;
   public visitTime!: string;
   public location!: string;
@@ -67,11 +71,21 @@ Visit.init(
     },
     quotationId: {
       type: DataTypes.STRING(50),
-      allowNull: false
+      allowNull: true
     },
     dealerId: {
       type: DataTypes.STRING(50),
       allowNull: false
+    },
+    customerName: {
+      type: DataTypes.STRING(200),
+      allowNull: true,
+      defaultValue: null
+    },
+    customerMobile: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+      defaultValue: null
     },
     visitDate: {
       type: DataTypes.DATEONLY,
