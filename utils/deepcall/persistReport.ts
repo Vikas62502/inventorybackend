@@ -3,6 +3,7 @@ import DeepcallCallReport from '../../models/DeepcallCallReport';
 import { logWarn } from '../loggerHelper';
 import { importDeepcallReportIntoCalling } from './callingImport';
 import { resolveDeepcallReportAgent } from './reportAgent';
+import { deepcallRecordingsFromPayload } from './callDetails';
 
 const asString = (v: unknown): string | null => {
   if (typeof v === 'string') {
@@ -62,6 +63,16 @@ export async function persistDeepcallCallReport(
 
   const existing = await DeepcallCallReport.findOne({ where: { callId } });
   if (existing) {
+    const previous = existing.payload && typeof existing.payload === 'object' ? (existing.payload as Record<string, unknown>) : {};
+    const incoming = fields.payload && typeof fields.payload === 'object' ? (fields.payload as Record<string, unknown>) : {};
+    if (!deepcallRecordingsFromPayload(incoming).length && deepcallRecordingsFromPayload(previous).length) {
+      fields.payload = {
+        ...incoming,
+        recordings: previous.recordings,
+        aHDetail: Array.isArray(incoming.aHDetail) && incoming.aHDetail.length ? incoming.aHDetail : previous.aHDetail,
+        nHDetail: Array.isArray(incoming.nHDetail) && incoming.nHDetail.length ? incoming.nHDetail : previous.nHDetail
+      };
+    }
     await existing.update(fields);
   } else {
     await DeepcallCallReport.create({

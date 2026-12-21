@@ -5,7 +5,8 @@ import {
   listEmployees,
   listReports,
   refreshEmployeeCache,
-  reportsSummary
+  reportsSummary,
+  streamDeepcallRecording
 } from '../controllers/deepcallController';
 import { clickToCall, gateway, listCatalog } from '../controllers/deepcallGatewayController';
 import {
@@ -153,6 +154,7 @@ router.post('/employees/refresh', authorizeAdminOrHr, refreshEmployeeCache);
  *         description: Reports with customerName, leadSource, nextFollowUpAt, followUpStage, and pagination
  */
 router.get('/reports', authorizeDeepcall, listReports);
+router.get('/recordings/stream', streamDeepcallRecording);
 
 /**
  * @swagger

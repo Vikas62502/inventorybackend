@@ -4395,4 +4395,17 @@ Problem: OM PRAKASH SHARMA's call is stored under his name / another phone, not 
 
 **Accept:** A checked non-admin Accounts user can unlock with the same OTP as admin. ₹0 is returned as `0`.
 
+---
+
+## 130. DeepCall recording stream and missing recording lookup (**§ED**) — Dec 21 2026
+
+**Status: implemented** — REQUIRED **§ED** · `utils/deepcall/recordingLookup.ts` · `controllers/deepcallController.ts`
+
+- `GET /api/deepcall/recordings/stream?callId=&index=` returns the recording audio for the web app and the APK. Admin, HR, and calling reports can stream any stored recording. A dealer can stream a recording only for a mobile assigned to that dealer.
+- The stream response uses `audio/mpeg`, `audio/wav`, or `audio/ogg` so the Android WebView can play it.
+- When a connected call has no playable recording on the stored push report, and DeepCall login is configured, the API asks `POST /api/v2/CallReport/detail` with `clId` and `rType: "rcrd"`, then stores the returned DeepCall HTTPS recording URL.
+- A later webhook with an empty recordings list keeps the previously stored recording.
+
+**Accept:** A connected call with a DeepCall recording shows a player on admin DeepCall and dealer Calling Data, and the player loads through the app stream. Missing recordings stay marked when DeepCall login is not configured or DeepCall has no file for that call.
+
 

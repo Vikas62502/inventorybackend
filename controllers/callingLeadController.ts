@@ -2415,6 +2415,8 @@ const buildCallingActionsResponse = async (req: Request) => {
     };
   });
 
+  await attachDeepcallCallDetails(actionRows);
+
   // §83 — merge approved/completed quotations as Connected / Approved rows
   let mergedActionRows: any[] = actionRows;
   let mergedTotal = total;

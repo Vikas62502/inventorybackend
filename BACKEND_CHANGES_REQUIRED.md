@@ -3413,6 +3413,20 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 
 ---
 
+## §ED — DeepCall recording stream and missing recording lookup — Dec 21 2026
+
+**Status: implemented** — HANDOFF **§130** · `utils/deepcall/recordingLookup.ts` · `GET /api/deepcall/recordings/stream`
+
+| # | Deliverable |
+|---|-------------|
+| **A** | `GET /api/deepcall/recordings/stream?callId=&index=` returns audio bytes. Admin, HR, and calling reports may stream any recording. A dealer may stream only a recording for an assigned mobile |
+| **B** | Stream `Content-Type` is `audio/mpeg`, `audio/wav`, or `audio/ogg` |
+| **C** | Connected calls with no stored playable recording are looked up with Call Detail `clId` + `rType: "rcrd"` when DeepCall login is configured, and the HTTPS DeepCall URL is saved on the report |
+
+**Accept:** The app and APK can play a stored DeepCall recording through the stream. A connected call with no DeepCall file stays without a player.
+
+---
+
 ## File index (May–June 2026 handoff)
 
 | Doc / code | Topics |

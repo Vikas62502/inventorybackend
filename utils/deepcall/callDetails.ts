@@ -57,15 +57,20 @@ export const deepcallCallAtIso = (callTime: unknown, receivedAt: unknown): strin
 };
 
 export const deepcallRecordingsFromPayload = (payload: unknown): DeepcallRecording[] => {
-  const recordings =
-    payload && typeof payload === 'object' && Array.isArray((payload as { recordings?: unknown }).recordings)
-      ? ((payload as { recordings: unknown[] }).recordings)
-      : [];
+  const source = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  const recordings = Array.isArray(source?.recordings) ? source.recordings : [];
+  const extras = [
+    ...(Array.isArray(source?.aHDetail) ? source.aHDetail : []),
+    ...(Array.isArray(source?.nHDetail) ? source.nHDetail : []),
+    source?.recording,
+    source?.recordingUrl,
+    source?.recording_url
+  ];
   const out: DeepcallRecording[] = [];
   const seen = new Set<string>();
-  for (const item of recordings) {
+  for (const item of [...recordings, ...extras]) {
     const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
-    const raw = typeof item === 'string' ? item : String(row?.file || row?.url || row?.recording || '');
+    const raw = typeof item === 'string' ? item : String(row?.file || row?.url || row?.recording || row?.recordingUrl || '');
     const url = raw.trim();
     if (!/^https:\/\//i.test(url) || seen.has(url)) continue;
     try {
@@ -130,13 +135,14 @@ export const attachDeepcallCallDetails = async <T extends Record<string, any>>(r
 
   try {
     const reports = (await sequelize.query(
-      `SELECT right(regexp_replace(COALESCE(c_number, ''), '[^0-9]', '', 'g'), 10) AS last,
+      `SELECT call_id, right(regexp_replace(COALESCE(c_number, ''), '[^0-9]', '', 'g'), 10) AS last,
               talk_duration, last_first_duration, received_at, payload
        FROM deepcall_call_reports
        WHERE right(regexp_replace(COALESCE(c_number, ''), '[^0-9]', '', 'g'), 10) IN (:lasts)
        ORDER BY received_at DESC`,
       { replacements: { lasts }, type: QueryTypes.SELECT }
     )) as Array<{
+      call_id?: string;
       last?: string;
       talk_duration?: number | null;
       last_first_duration?: number | null;
@@ -144,25 +150,38 @@ export const attachDeepcallCallDetails = async <T extends Record<string, any>>(r
       payload?: Record<string, unknown> | null;
     }>;
 
-    const latest = new Map<string, DeepcallCallDetails>();
+    const latest = new Map<string, DeepcallCallDetails & { callId: string | null }>();
     const recording = new Map<string, DeepcallRecording[]>();
+    const recordingCall = new Map<string, string>();
     for (const report of reports) {
       const last = String(report.last || '');
       if (last.length !== 10) continue;
       const details = detailsFromReport(report);
-      if (!latest.has(last)) latest.set(last, details);
-      if (!recording.has(last) && details.recordings.length) recording.set(last, details.recordings);
+      const callId = String(report.call_id || '').trim() || null;
+      if (!latest.has(last)) latest.set(last, { ...details, callId });
+      if (!recording.has(last) && details.recordings.length) {
+        recording.set(last, details.recordings);
+        if (callId) recordingCall.set(last, callId);
+      }
     }
 
+    const { lookupDeepcallRecordings } = await import('./recordingLookup');
     for (const row of targets) {
       const details = latest.get(rowMobile(row));
       if (!details) continue;
-      const recordings = details.recordings.length ? details.recordings : recording.get(rowMobile(row)) || [];
+      let recordings = details.recordings.length ? details.recordings : recording.get(rowMobile(row)) || [];
+      let callId = details.recordings.length ? details.callId : recordingCall.get(rowMobile(row)) || details.callId;
+      if (!recordings.length && callId && (details.callDuration || 0) > 0) {
+        recordings = await lookupDeepcallRecordings(callId);
+      }
       applyDetails(row, {
         ...details,
         recordings,
         recordingUrl: recordings[0]?.url ?? null
       });
+      row.callId = callId;
+      row.deepcallCallId = callId;
+      row.deepcall_call_id = callId;
     }
   } catch {
     return rows;

@@ -5,7 +5,9 @@ import DeepcallCallReport from '../models/DeepcallCallReport';
 import CallingLead from '../models/CallingLead';
 import DealerLeadAssignment from '../models/DealerLeadAssignment';
 import { logError } from '../utils/loggerHelper';
-import { deepcallCallAtIso, deepcallCallDuration, deepcallRecordingsFromPayload } from '../utils/deepcall/callDetails';
+import { canAccessSection, hasAdminPanelAccess } from '../utils/userAccess';
+import { deepcallCallAtIso, deepcallCallDuration } from '../utils/deepcall/callDetails';
+import { fillMissingDeepcallRecordings, recordingsFromDeepcallPayload } from '../utils/deepcall/recordingLookup';
 import { redactDeepcallSecrets } from '../utils/deepcall/v2Client';
 import {
   DeepcallApiError,
@@ -379,11 +381,17 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
         ivrSTime: plain.ivrSTime,
         ivrETime: plain.ivrETime,
         exitCode: plain.exitCode,
-        recordings: deepcallRecordingsFromPayload(payload),
+        recordings: recordingsFromDeepcallPayload(payload),
+        recordingUrl: recordingsFromDeepcallPayload(payload)[0]?.url ?? null,
+        recording_url: recordingsFromDeepcallPayload(payload)[0]?.url ?? null,
+        deepcallCallId: plain.callId,
+        deepcall_call_id: plain.callId,
         receivedAt: plain.receivedAt,
         ...(includePayload ? { payload } : {})
       };
     });
+
+    await fillMissingDeepcallRecordings(data);
 
     res.status(200).json({
       success: true,
@@ -401,6 +409,107 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
 };
 
 /** GET /api/deepcall/reports/summary — per-agent call counts + talk time, named from the Employee list. */
+const roleAllowsAnyRecording = (req: Request): boolean => {
+  if (hasAdminPanelAccess(req)) return true;
+  const userLike = {
+    role: req.user?.role ?? req.dealer?.role ?? req.visitor?.role,
+    access: (req.user as { access?: unknown } | undefined)?.access ?? (req.dealer as { access?: unknown } | undefined)?.access ?? (req.visitor as { access?: unknown } | undefined)?.access,
+    permissions:
+      (req.user as { permissions?: unknown } | undefined)?.permissions ??
+      (req.dealer as { permissions?: unknown } | undefined)?.permissions ??
+      (req.visitor as { permissions?: unknown } | undefined)?.permissions,
+    username: req.user?.username ?? req.dealer?.username ?? req.visitor?.username
+  };
+  return (
+    canAccessSection(userLike, 'admin') ||
+    canAccessSection(userLike, 'hr') ||
+    canAccessSection(userLike, 'calling_reports')
+  );
+};
+
+/** GET /api/deepcall/recordings/stream?callId=&index= — audio bytes for the web app and the APK. */
+export const streamDeepcallRecording = async (req: Request, res: Response): Promise<void> => {
+  const callId = String(req.query.callId || req.query.call_id || '').trim();
+  const index = Math.max(0, Math.floor(Number(req.query.index || 0)) || 0);
+  if (!callId) {
+    sendError(res, 400, 'VAL_001', 'callId is required');
+    return;
+  }
+
+  try {
+    const report = await DeepcallCallReport.findOne({ where: { callId } });
+    if (!report) {
+      sendError(res, 404, 'DC_404', 'Recording not found');
+      return;
+    }
+    const payload = (report.payload ?? {}) as Record<string, unknown>;
+    const { lookupDeepcallRecordings } = await import('../utils/deepcall/recordingLookup');
+    let recordings = recordingsFromDeepcallPayload(payload);
+    if (!recordings.length) {
+      recordings = await lookupDeepcallRecordings(callId);
+    }
+    const recording = recordings[index];
+    if (!recording) {
+      sendError(res, 404, 'DC_404', 'Recording not found');
+      return;
+    }
+
+    if (!roleAllowsAnyRecording(req)) {
+      const dealerId = String(req.dealer?.id || '').trim();
+      const last = lastTenDigits(report.cNumber);
+      if (!dealerId || last.length !== 10) {
+        sendError(res, 403, 'AUTH_004', 'Recording is not available for this account');
+        return;
+      }
+      const assigned = (await sequelize.query(
+        `SELECT 1
+         FROM dealer_lead_assignments dla
+         JOIN calling_leads cl ON cl.id = dla."leadId"
+         WHERE dla."dealerId" = :dealerId
+           AND right(regexp_replace(COALESCE(cl."mobileNormalized", cl.mobile, ''), '[^0-9]', '', 'g'), 10) = :last
+         LIMIT 1`,
+        { replacements: { dealerId, last }, type: QueryTypes.SELECT }
+      )) as unknown[];
+      if (!assigned.length) {
+        sendError(res, 403, 'AUTH_004', 'Recording is not available for this account');
+        return;
+      }
+    }
+
+    const range = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const upstream = await fetch(recording.url, {
+      headers: range ? { Range: range } : undefined
+    });
+    if (!upstream.ok && upstream.status !== 206) {
+      sendError(res, 502, 'DC_003', 'DeepCall did not return the recording');
+      return;
+    }
+    const upstreamType = String(upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const path = recording.url.toLowerCase();
+    const contentType = path.includes('.wav') || path.includes('/wav/')
+      ? 'audio/wav'
+      : path.includes('.ogg') || path.includes('/ogg/')
+        ? 'audio/ogg'
+        : path.includes('.mp3') || path.includes('/mp3/') || upstreamType.startsWith('audio/')
+          ? (upstreamType.startsWith('audio/') ? upstreamType : 'audio/mpeg')
+          : 'audio/mpeg';
+    res.status(upstream.status === 206 ? 206 : 200);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    const length = upstream.headers.get('content-length');
+    const contentRange = upstream.headers.get('content-range');
+    if (length) res.setHeader('Content-Length', length);
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+    const body = Buffer.from(await upstream.arrayBuffer());
+    res.send(body);
+  } catch (error) {
+    logError('Deepcall recording stream failed', error instanceof Error ? error : new Error(String(error)));
+    sendError(res, 500, 'SYS_001', 'Failed to load recording');
+  }
+};
+
 export const reportsSummary = async (req: Request, res: Response): Promise<void> => {
   const q = req.query as Record<string, unknown>;
   const from = parseRangeDate(q.from, false);
