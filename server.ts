@@ -8,7 +8,7 @@ import { swaggerSpec } from './config/swagger';
 import logger from './config/logger';
 import { sequelizeBootstrap } from './config/sequelizeBootstrap';
 import sequelize from './config/database';
-import { attachRealtimeServer, closeRealtimeServer, emitRealtime, realtimeEvents } from './utils/realtime';
+import { attachRealtimeServer, closeRealtimeServer, emitLiveUiMutation } from './utils/realtime';
 import { startMetaLeadAutoSyncCron } from './utils/metaLeadAutoSyncCron';
 import { createGracefulShutdown } from './utils/gracefulShutdown';
 import {
@@ -78,7 +78,6 @@ import deepcallRoutes from './routes/deepcallRoutes';
 
 const app: Application = express();
 const PORT = process.env.PORT || 3000;
-const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 const getApiDomain = (requestPath: string): string => {
   const cleanPath = requestPath.split('?')[0];
@@ -166,21 +165,14 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       });
     }
 
-    if (!MUTATION_METHODS.has(req.method)) return;
-    if (res.statusCode < 200 || res.statusCode >= 400) return;
-    if (!requestPath.startsWith('/api/')) return;
-
-    const payload = {
+    emitLiveUiMutation({
       method: req.method,
       path: requestPath,
       domain,
       statusCode: res.statusCode,
       timestamp: new Date().toISOString(),
       actor: getActor(req)
-    };
-
-    emitRealtime(realtimeEvents.backendMutation, payload, 'stream:backend');
-    emitRealtime(realtimeEvents.backendMutation, payload, `stream:${domain}`);
+    });
   });
 
   next();
