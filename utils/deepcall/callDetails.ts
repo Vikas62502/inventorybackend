@@ -179,9 +179,14 @@ export const attachDeepcallCallDetails = async <T extends Record<string, any>>(r
         recordings,
         recordingUrl: recordings[0]?.url ?? null
       });
-      row.callId = callId;
-      row.deepcallCallId = callId;
-      row.deepcall_call_id = callId;
+      const identified = row as T & {
+        callId?: string | null;
+        deepcallCallId?: string | null;
+        deepcall_call_id?: string | null;
+      };
+      identified.callId = callId;
+      identified.deepcallCallId = callId;
+      identified.deepcall_call_id = callId;
     }
   } catch {
     return rows;

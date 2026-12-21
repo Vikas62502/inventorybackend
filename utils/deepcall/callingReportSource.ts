@@ -83,8 +83,9 @@ export const applyDeepcallSourceToCallingRows = async <T extends Record<string, 
       if (!matched.has(rowMobile(row))) continue;
       const source = currentSource(row);
       if (source && source !== 'calling_data' && source !== 'calling') continue;
-      row.leadSource = 'deepcall';
-      row.lead_source = 'deepcall';
+      const sourced = row as T & { leadSource?: string; lead_source?: string };
+      sourced.leadSource = 'deepcall';
+      sourced.lead_source = 'deepcall';
     }
   } catch {
     return rows;

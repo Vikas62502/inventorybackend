@@ -5,7 +5,7 @@ import DeepcallCallReport from '../models/DeepcallCallReport';
 import CallingLead from '../models/CallingLead';
 import DealerLeadAssignment from '../models/DealerLeadAssignment';
 import { logError } from '../utils/loggerHelper';
-import { canAccessSection, hasAdminPanelAccess } from '../utils/userAccess';
+import { hasCallingReportsAccess } from '../utils/userAccess';
 import { deepcallCallAtIso, deepcallCallDuration } from '../utils/deepcall/callDetails';
 import { fillMissingDeepcallRecordings, recordingsFromDeepcallPayload } from '../utils/deepcall/recordingLookup';
 import { redactDeepcallSecrets } from '../utils/deepcall/v2Client';
@@ -409,23 +409,7 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
 };
 
 /** GET /api/deepcall/reports/summary — per-agent call counts + talk time, named from the Employee list. */
-const roleAllowsAnyRecording = (req: Request): boolean => {
-  if (hasAdminPanelAccess(req)) return true;
-  const userLike = {
-    role: req.user?.role ?? req.dealer?.role ?? req.visitor?.role,
-    access: (req.user as { access?: unknown } | undefined)?.access ?? (req.dealer as { access?: unknown } | undefined)?.access ?? (req.visitor as { access?: unknown } | undefined)?.access,
-    permissions:
-      (req.user as { permissions?: unknown } | undefined)?.permissions ??
-      (req.dealer as { permissions?: unknown } | undefined)?.permissions ??
-      (req.visitor as { permissions?: unknown } | undefined)?.permissions,
-    username: req.user?.username ?? req.dealer?.username ?? req.visitor?.username
-  };
-  return (
-    canAccessSection(userLike, 'admin') ||
-    canAccessSection(userLike, 'hr') ||
-    canAccessSection(userLike, 'calling_reports')
-  );
-};
+const roleAllowsAnyRecording = (req: Request): boolean => hasCallingReportsAccess(req);
 
 /** GET /api/deepcall/recordings/stream?callId=&index= — audio bytes for the web app and the APK. */
 export const streamDeepcallRecording = async (req: Request, res: Response): Promise<void> => {
