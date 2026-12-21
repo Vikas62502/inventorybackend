@@ -1422,6 +1422,30 @@ const ensureVisitOptionalQuotationColumns = async (): Promise<void> => {
   }
 };
 
+/** §120 — demapped calling leads keep a journey snapshot until CSV re-upload resumes them. */
+const ensureCallingLeadDemapsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS calling_lead_demaps (
+        id VARCHAR(50) PRIMARY KEY,
+        lead_id VARCHAR(50) NOT NULL,
+        mobile_normalized VARCHAR(20) NOT NULL,
+        journey_snapshot JSONB NOT NULL,
+        demapped_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        demapped_by VARCHAR(50) NULL,
+        resume_on_reupload BOOLEAN NOT NULL DEFAULT TRUE,
+        resumed_at TIMESTAMPTZ NULL
+      );
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS calling_lead_demaps_open_mobile_idx ON calling_lead_demaps (mobile_normalized) WHERE resumed_at IS NULL;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure calling_lead_demaps table', { message });
+  }
+};
+
 /** Inbox rows so visit, lead, and follow-up alerts stay available as separate notifications. */
 const ensureUserNotificationsTable = async (): Promise<void> => {
   try {
@@ -1557,6 +1581,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureVisitMeterGeotagColumns();
     await ensureVisitOptionalQuotationColumns();
     await ensureUserNotificationsTable();
+    await ensureCallingLeadDemapsTable();
     logger.info('PostgreSQL database connected successfully');
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

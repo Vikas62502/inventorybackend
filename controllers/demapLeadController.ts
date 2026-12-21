@@ -1,0 +1,87 @@
+import { Request, Response } from 'express';
+import { logError } from '../utils/loggerHelper';
+import {
+  DemapNotEligibleError,
+  demapLeads,
+  listDemapLeads,
+  parseDemapDateRange,
+  readDemapRequest
+} from '../utils/demapLeads';
+
+const actorId = (req: Request): string =>
+  String((req as Request & { user?: { id?: string } }).user?.id || 'unknown');
+
+export const getDemapLeads = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const range = parseDemapDateRange(req.query as Record<string, unknown>);
+    if (!range) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VAL_001', message: 'fromDate and toDate must be YYYY-MM-DD, and fromDate cannot be after toDate' }
+      });
+      return;
+    }
+    const leads = await listDemapLeads(range);
+    res.json({
+      success: true,
+      fromDate: range.fromDate,
+      toDate: range.toDate,
+      count: leads.length,
+      leads,
+      data: leads
+    });
+  } catch (error) {
+    logError('List demap leads error', error, { userId: actorId(req) });
+    res.status(500).json({
+      success: false,
+      error: { code: 'SYS_001', message: error instanceof Error ? error.message : 'Failed to list demap leads' }
+    });
+  }
+};
+
+export const postDemapLeads = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const request = readDemapRequest(body, actorId(req));
+    if (!request.range && !request.leadIds.length && !request.mobiles.length) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VAL_001', message: 'Send a date range, leadIds, or mobiles' }
+      });
+      return;
+    }
+    if ((body.date || body.fromDate || body.toDate) && !request.range) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VAL_001', message: 'date, fromDate, and toDate must be YYYY-MM-DD' }
+      });
+      return;
+    }
+
+    const result = await demapLeads(request);
+    res.json({
+      success: true,
+      demapped: result.demapped,
+      leadIds: result.leadIds,
+      otpRequired: false,
+      data: { demapped: result.demapped, leadIds: result.leadIds }
+    });
+  } catch (error) {
+    if (error instanceof DemapNotEligibleError) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'DEMAP_NOT_ELIGIBLE',
+          message: error.message,
+          mobiles: error.mobiles
+        }
+      });
+      return;
+    }
+    logError('Demap leads error', error, { userId: actorId(req) });
+    res.status(500).json({
+      success: false,
+      error: { code: 'SYS_001', message: error instanceof Error ? error.message : 'Failed to demap leads' }
+    });
+  }
+};

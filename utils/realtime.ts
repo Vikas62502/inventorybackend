@@ -179,7 +179,7 @@ const isCallingUploadWrite = (path: string): boolean =>
   /\/uploads\/[^/]+/.test(path);
 
 const isCallingActionWrite = (path: string): boolean =>
-  /calling-queue|lead-queue|calling-actions|\/calling(\/|$)/.test(path);
+  /calling-queue|lead-queue|calling-actions|\/calling(\/|$)|\/leads\/demap/.test(path);
 
 const isDirectoryWrite = (path: string): boolean => {
   if (isCallingUploadWrite(path) || isCallingActionWrite(path)) return false;

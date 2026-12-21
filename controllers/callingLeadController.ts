@@ -25,6 +25,7 @@ import {
 } from '../utils/accessLists';
 import { canAccessSection } from '../utils/userAccess';
 import { emitRealtime, realtimeEvents, emitCallingActionsUpdated } from '../utils/realtime';
+import { findOpenDemappedMobiles, resumeDemappedLead } from '../utils/demapLeads';
 import {
   buildCallingReportsCountSummary,
   classifyCallingConnection,
@@ -3582,7 +3583,17 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
     }
 
     const rowsToCreate = normalizedRows.filter((row) => !existingMobiles.has(row.mobile));
-    const duplicateExistingRows = normalizedRows.filter((row) => existingMobiles.has(row.mobile));
+    const existingDuplicateRows = normalizedRows.filter((row) => existingMobiles.has(row.mobile));
+    const resumeDemappedRaw = String(req.body?.resumeDemapped ?? req.body?.resume_demapped ?? 'true')
+      .trim()
+      .toLowerCase();
+    const resumeDemapped = !['false', '0', 'no'].includes(resumeDemappedRaw);
+    const openDemappedMobiles = resumeDemapped
+      ? await findOpenDemappedMobiles(existingDuplicateRows.map((row) => row.mobile))
+      : new Set<string>();
+    const resumeRows = existingDuplicateRows.filter((row) => openDemappedMobiles.has(row.mobile));
+    const duplicateExistingRows = existingDuplicateRows.filter((row) => !openDemappedMobiles.has(row.mobile));
+    // Failed resumes are pushed back here so they still follow the duplicate path.
     const skippedDuplicateInFile = duplicateInFile.size;
 
     let created = 0;
@@ -3821,6 +3832,38 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
       }
     }
 
+    // §120 — a demapped mobile resumes the saved journey instead of skippedDuplicate.
+    let resumed = 0;
+    if (resumeRows.length) {
+      for (const row of resumeRows) {
+        try {
+          const leadId = await resumeDemappedLead(row.mobile);
+          if (!leadId) {
+            duplicateExistingRows.push(row);
+            continue;
+          }
+          resumed += 1;
+          await CallingLeadUploadRow.create({
+            id: uuidv4(),
+            batchId,
+            rowIndex: row.rowIndex,
+            customerName: row.name,
+            customerMobile: row.mobile,
+            customerAddress: buildCustomerAddress(row),
+            status: 'created',
+            leadId,
+            rawPayload: row.rawPayload
+          });
+        } catch (resumeError) {
+          logError('HR upload demapped lead resume failed', resumeError, {
+            batchId,
+            mobile: row.mobile
+          });
+          duplicateExistingRows.push(row);
+        }
+      }
+    }
+
     // Existing mobiles: adopt into this batch + assign (best-effort, non-fatal)
     if (duplicateExistingRows.length) {
       try {
@@ -3868,6 +3911,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
       created,
       skippedDuplicate,
       duplicatesAssigned,
+      resumed,
       assigned,
       queued,
       activeLimitPerDealer: roundRobinAll ? 'round_robin_all' : activeLimitPerDealer,
@@ -3881,6 +3925,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
       assigned,
       queued,
       skippedDuplicate,
+      resumed,
       uploadId: batchId,
       data: {
         parsed,
@@ -3891,6 +3936,7 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
         created,
         skippedDuplicate,
         duplicatesAssigned,
+        resumed,
         assigned,
         queued,
         assignedAtUpload: assigned,

@@ -1,0 +1,405 @@
+import { QueryTypes } from 'sequelize';
+import { v4 as uuidv4 } from 'uuid';
+import { sequelize } from '../models';
+import {
+  classifyDemapEligibility,
+  isDemapEligible,
+  type DemapActionInput,
+  type DemapEligibility
+} from './demapLeadEligibility';
+
+export type DemapDateRange = { fromDate: string; toDate: string };
+
+export type DemapLeadRow = {
+  id: string;
+  leadId: string;
+  name: string;
+  mobile: string;
+  city: string | null;
+  state: string | null;
+  dealerId: string | null;
+  action: string | null;
+  statusText: string | null;
+  eligibility: DemapEligibility;
+  createdAt: string | null;
+  actionAt: string | null;
+};
+
+type LeadRecord = {
+  id: string;
+  name: string;
+  mobile: string;
+  mobileNormalized: string;
+  city: string | null;
+  state: string | null;
+  createdAt: Date | string | null;
+};
+
+type AssignmentRecord = {
+  leadId: string;
+  dealerId: string;
+  assignedBy: string;
+  status: string;
+  action: string | null;
+  callRemark: string | null;
+  nextFollowUpAt: Date | string | null;
+  actionAt: Date | string | null;
+  followUpStage: number | null;
+};
+
+type HistoryRecord = DemapActionInput & {
+  leadId: string;
+  actionAt: Date | string | null;
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const parseDemapDateRange = (input: {
+  date?: unknown;
+  fromDate?: unknown;
+  toDate?: unknown;
+  from_date?: unknown;
+  to_date?: unknown;
+}): DemapDateRange | null => {
+  const single = String(input.date ?? '').trim();
+  const from = String(input.fromDate ?? input.from_date ?? single).trim();
+  const to = String(input.toDate ?? input.to_date ?? single ?? from).trim();
+  if (!DATE_RE.test(from) || !DATE_RE.test(to) || from > to) return null;
+  return { fromDate: from, toDate: to };
+};
+
+export const normalizeDemapMobile = (value: unknown): string | null => {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  if (!digits) return null;
+  if (digits.length === 10) return digits;
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length > 10) return digits.slice(-10);
+  return null;
+};
+
+const asIso = (value: Date | string | null | undefined): string | null => {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+};
+
+const inRange = (value: Date | string | null | undefined, range: DemapDateRange): boolean => {
+  if (!value) return false;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return false;
+  const day = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date);
+  return day >= range.fromDate && day <= range.toDate;
+};
+
+const loadOpenDemappedMobiles = async (): Promise<Set<string>> => {
+  const rows = await sequelize.query<{ mobileNormalized: string }>(
+    `SELECT "mobile_normalized" AS "mobileNormalized"
+       FROM calling_lead_demaps
+      WHERE "resumed_at" IS NULL`,
+    { type: QueryTypes.SELECT }
+  );
+  return new Set(rows.map((row) => String(row.mobileNormalized)));
+};
+
+const loadLatestActions = async (leadIds: string[]): Promise<Map<string, HistoryRecord>> => {
+  const latest = new Map<string, HistoryRecord>();
+  if (!leadIds.length) return latest;
+  const rows = await sequelize.query<HistoryRecord>(
+    `SELECT DISTINCT ON ("leadId")
+            "leadId", action, "statusLabel", "statusReason", "statusCategory",
+            "reasonCategory", "callRemark", "actionAt"
+       FROM calling_action_history
+      WHERE "leadId" IN (:leadIds)
+      ORDER BY "leadId", "actionAt" DESC`,
+    { replacements: { leadIds }, type: QueryTypes.SELECT }
+  );
+  for (const row of rows) latest.set(String(row.leadId), row);
+  return latest;
+};
+
+const loadAssignments = async (leadIds: string[]): Promise<Map<string, AssignmentRecord>> => {
+  const map = new Map<string, AssignmentRecord>();
+  if (!leadIds.length) return map;
+  const rows = await sequelize.query<AssignmentRecord>(
+    `SELECT "leadId", "dealerId", "assignedBy", status, action, "callRemark",
+            "nextFollowUpAt", "actionAt", follow_up_stage AS "followUpStage"
+       FROM dealer_lead_assignments
+      WHERE "leadId" IN (:leadIds)`,
+    { replacements: { leadIds }, type: QueryTypes.SELECT }
+  );
+  for (const row of rows) map.set(String(row.leadId), row);
+  return map;
+};
+
+const loadQuotationLeadIds = async (leadIds: string[]): Promise<Set<string>> => {
+  if (!leadIds.length) return new Set();
+  const rows = await sequelize.query<{ callingLeadId: string }>(
+    `SELECT DISTINCT calling_lead_id AS "callingLeadId"
+       FROM quotations
+      WHERE calling_lead_id IN (:leadIds)`,
+    { replacements: { leadIds }, type: QueryTypes.SELECT }
+  );
+  return new Set(rows.map((row) => String(row.callingLeadId)).filter(Boolean));
+};
+
+const toRow = (
+  lead: LeadRecord,
+  assignment: AssignmentRecord | undefined,
+  history: HistoryRecord | undefined,
+  eligibility: DemapEligibility
+): DemapLeadRow => ({
+  id: lead.id,
+  leadId: lead.id,
+  name: lead.name,
+  mobile: lead.mobileNormalized || lead.mobile,
+  city: lead.city,
+  state: lead.state,
+  dealerId: assignment?.dealerId || null,
+  action: history?.action || assignment?.action || null,
+  statusText: history?.statusLabel || history?.statusReason || null,
+  eligibility,
+  createdAt: asIso(lead.createdAt),
+  actionAt: asIso(history?.actionAt || assignment?.actionAt || null)
+});
+
+export const listDemapLeads = async (range: DemapDateRange): Promise<DemapLeadRow[]> => {
+  const demapped = await loadOpenDemappedMobiles();
+  const leads = await sequelize.query<LeadRecord>(
+    `SELECT id, name, mobile, "mobileNormalized", city, state, "createdAt"
+       FROM calling_leads cl
+      WHERE ("createdAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
+         OR EXISTS (
+           SELECT 1 FROM calling_action_history h
+            WHERE h."leadId" = cl.id
+              AND (h."actionAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
+         )
+      ORDER BY "createdAt" DESC`,
+    { replacements: { fromDate: range.fromDate, toDate: range.toDate }, type: QueryTypes.SELECT }
+  );
+  const candidates = leads.filter((lead) => !demapped.has(String(lead.mobileNormalized)));
+  const leadIds = candidates.map((lead) => String(lead.id));
+  const [history, assignments, quotations] = await Promise.all([
+    loadLatestActions(leadIds),
+    loadAssignments(leadIds),
+    loadQuotationLeadIds(leadIds)
+  ]);
+
+  const rows: DemapLeadRow[] = [];
+  for (const lead of candidates) {
+    const latest = history.get(String(lead.id));
+    const assignment = assignments.get(String(lead.id));
+    const dated = inRange(lead.createdAt, range) || inRange(latest?.actionAt || assignment?.actionAt, range);
+    if (!dated) continue;
+    const eligibility = classifyDemapEligibility(latest || assignment || null, quotations.has(String(lead.id)));
+    if (!isDemapEligible(eligibility)) continue;
+    rows.push(toRow(lead, assignment, latest, eligibility));
+  }
+  return rows;
+};
+
+export type DemapRequest = {
+  range: DemapDateRange | null;
+  leadIds: string[];
+  mobiles: string[];
+  resumeJourneyOnReupload: boolean;
+  demappedBy: string;
+};
+
+const stringList = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item || '').trim()).filter(Boolean);
+};
+
+export const readDemapRequest = (body: Record<string, unknown>, demappedBy: string): DemapRequest => ({
+  range: parseDemapDateRange(body),
+  leadIds: stringList(body.leadIds ?? body.lead_ids),
+  mobiles: stringList(body.mobiles)
+    .map((mobile) => normalizeDemapMobile(mobile))
+    .filter((mobile): mobile is string => Boolean(mobile)),
+  resumeJourneyOnReupload: body.resumeJourneyOnReupload !== false && body.resume_journey_on_reupload !== false,
+  demappedBy
+});
+
+export class DemapNotEligibleError extends Error {
+  code = 'DEMAP_NOT_ELIGIBLE';
+  mobiles: string[];
+  constructor(mobiles: string[]) {
+    super('These leads are follow-up or interested and cannot be demapped');
+    this.mobiles = mobiles;
+  }
+}
+
+export const demapLeads = async (request: DemapRequest): Promise<{ demapped: number; leadIds: string[] }> => {
+  let targets: DemapLeadRow[];
+  if (request.leadIds.length || request.mobiles.length) {
+    const pool = await listAllEligibleOrBlocked();
+    const poolById = new Map(pool.map((row) => [row.leadId, row]));
+    const poolByMobile = new Map(pool.map((row) => [row.mobile, row]));
+    const selected: DemapLeadRow[] = [];
+    const blocked: string[] = [];
+
+    for (const id of request.leadIds) {
+      const row = poolById.get(id);
+      if (!row || !isDemapEligible(row.eligibility)) blocked.push(row?.mobile || id);
+      else selected.push(row);
+    }
+    for (const mobile of request.mobiles) {
+      const row = poolByMobile.get(mobile);
+      if (!row || !isDemapEligible(row.eligibility)) blocked.push(mobile);
+      else if (!selected.some((item) => item.leadId === row.leadId)) selected.push(row);
+    }
+    if (blocked.length) throw new DemapNotEligibleError([...new Set(blocked)]);
+    targets = selected;
+  } else {
+    targets = request.range ? await listDemapLeads(request.range) : [];
+  }
+
+  if (!targets.length) return { demapped: 0, leadIds: [] };
+
+  const leadIds = targets.map((row) => row.leadId);
+  const assignments = await loadAssignments(leadIds);
+  const history = await loadLatestActions(leadIds);
+
+  await sequelize.transaction(async (transaction) => {
+    for (const row of targets) {
+      const assignment = assignments.get(row.leadId) || null;
+      const latest = history.get(row.leadId) || null;
+      await sequelize.query(
+        `INSERT INTO calling_lead_demaps
+           (id, lead_id, mobile_normalized, journey_snapshot, demapped_at, demapped_by, resume_on_reupload, resumed_at)
+         VALUES (:id, :leadId, :mobile, CAST(:snapshot AS jsonb), NOW(), :demappedBy, :resume, NULL)`,
+        {
+          replacements: {
+            id: uuidv4(),
+            leadId: row.leadId,
+            mobile: row.mobile,
+            snapshot: JSON.stringify({
+              leadId: row.leadId,
+              assignment,
+              latestAction: latest
+            }),
+            demappedBy: request.demappedBy,
+            resume: request.resumeJourneyOnReupload
+          },
+          transaction
+        }
+      );
+      await sequelize.query(`DELETE FROM dealer_lead_assignments WHERE "leadId" = :leadId`, {
+        replacements: { leadId: row.leadId },
+        transaction
+      });
+    }
+  });
+
+  return { demapped: targets.length, leadIds };
+};
+
+/** When POST sends ids without a date, still judge the latest action. */
+const listAllEligibleOrBlocked = async (): Promise<DemapLeadRow[]> => {
+  const leads = await sequelize.query<LeadRecord>(
+    `SELECT id, name, mobile, "mobileNormalized", city, state, "createdAt" FROM calling_leads`,
+    { type: QueryTypes.SELECT }
+  );
+  const leadIds = leads.map((lead) => String(lead.id));
+  const [history, assignments, quotations] = await Promise.all([
+    loadLatestActions(leadIds),
+    loadAssignments(leadIds),
+    loadQuotationLeadIds(leadIds)
+  ]);
+  return leads.map((lead) => {
+    const latest = history.get(String(lead.id));
+    const assignment = assignments.get(String(lead.id));
+    const eligibility = classifyDemapEligibility(latest || assignment || null, quotations.has(String(lead.id)));
+    return toRow(lead, assignment, latest, eligibility);
+  });
+};
+
+export const findOpenDemappedMobiles = async (mobiles: string[]): Promise<Set<string>> => {
+  const normalized = mobiles.map((mobile) => normalizeDemapMobile(mobile)).filter((mobile): mobile is string => Boolean(mobile));
+  if (!normalized.length) return new Set();
+  const rows = await sequelize.query<{ mobileNormalized: string }>(
+    `SELECT "mobile_normalized" AS "mobileNormalized"
+       FROM calling_lead_demaps
+      WHERE "resumed_at" IS NULL
+        AND "resume_on_reupload" = true
+        AND "mobile_normalized" IN (:mobiles)`,
+    { replacements: { mobiles: normalized }, type: QueryTypes.SELECT }
+  );
+  return new Set(rows.map((row) => String(row.mobileNormalized)));
+};
+
+type DemapSnapshot = {
+  assignment?: AssignmentRecord | null;
+};
+
+export const resumeDemappedLead = async (mobile: string): Promise<string | null> => {
+  const normalized = normalizeDemapMobile(mobile);
+  if (!normalized) return null;
+  const rows = await sequelize.query<{ id: string; leadId: string; journeySnapshot: DemapSnapshot | string }>(
+    `SELECT id, lead_id AS "leadId", journey_snapshot AS "journeySnapshot"
+       FROM calling_lead_demaps
+      WHERE "mobile_normalized" = :mobile
+        AND "resumed_at" IS NULL
+        AND "resume_on_reupload" = true
+      ORDER BY "demapped_at" DESC
+      LIMIT 1`,
+    { replacements: { mobile: normalized }, type: QueryTypes.SELECT }
+  );
+  const demap = rows[0];
+  if (!demap) return null;
+
+  const snapshot =
+    typeof demap.journeySnapshot === 'string'
+      ? (JSON.parse(demap.journeySnapshot) as DemapSnapshot)
+      : demap.journeySnapshot;
+  const assignment = snapshot?.assignment || null;
+
+  await sequelize.transaction(async (transaction) => {
+    if (assignment?.dealerId) {
+      await sequelize.query(
+        `INSERT INTO dealer_lead_assignments
+           (id, "leadId", "dealerId", "assignedBy", "assignedAt", status, action, "callRemark",
+            "nextFollowUpAt", "actionAt", follow_up_stage, "createdAt", "updatedAt")
+         VALUES
+           (:id, :leadId, :dealerId, :assignedBy, NOW(), :status, :action, :callRemark,
+            :nextFollowUpAt, :actionAt, :followUpStage, NOW(), NOW())
+         ON CONFLICT ("leadId") DO UPDATE SET
+           "dealerId" = EXCLUDED."dealerId",
+           status = EXCLUDED.status,
+           action = EXCLUDED.action,
+           "callRemark" = EXCLUDED."callRemark",
+           "nextFollowUpAt" = EXCLUDED."nextFollowUpAt",
+           "actionAt" = EXCLUDED."actionAt",
+           follow_up_stage = EXCLUDED.follow_up_stage,
+           "updatedAt" = NOW()`,
+        {
+          replacements: {
+            id: uuidv4(),
+            leadId: demap.leadId,
+            dealerId: assignment.dealerId,
+            assignedBy: assignment.assignedBy || assignment.dealerId,
+            status: assignment.status || 'assigned',
+            action: assignment.action,
+            callRemark: assignment.callRemark,
+            nextFollowUpAt: assignment.nextFollowUpAt,
+            actionAt: assignment.actionAt,
+            followUpStage: assignment.followUpStage
+          },
+          transaction
+        }
+      );
+    }
+    await sequelize.query(
+      `UPDATE calling_lead_demaps SET "resumed_at" = NOW() WHERE id = :id`,
+      { replacements: { id: demap.id }, transaction }
+    );
+  });
+
+  return demap.leadId;
+};

@@ -35,6 +35,7 @@ import {
   patchHrSheetSourceSchema,
   hrSheetSourceLeadsQuerySchema
 } from '../validations/hrSheetSourceValidations';
+import { getDemapLeads, postDemapLeads } from '../controllers/demapLeadController';
 import { requireAnyAccess } from '../utils/userAccess';
 
 const router: Router = express.Router();
@@ -86,6 +87,10 @@ router.get(
 );
 
 router.use(authorizeHrOrAdmin);
+
+/** §120 — HR alias of Admin Demap. */
+router.get('/leads/demap', getDemapLeads);
+router.post('/leads/demap', postDemapLeads);
 
 router.get('/dealers', getHrDealersForAssignment);
 /** Same list handler — SPA may POST search/filters in body. */

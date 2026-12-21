@@ -87,6 +87,7 @@ import {
   authorizeMeteringOrAdmin,
   authorizeBankingOrMeteringOrAdmin
 } from '../middleware/authQuotation';
+import { getDemapLeads, postDemapLeads } from '../controllers/demapLeadController';
 import { requireAdminAccess, requireAnyAccess } from '../utils/userAccess';
 import { validate } from '../middleware/validate';
 import { handleInstallerMultipart, handleSingleInstallerUploadMultipart } from './installerRoutes';
@@ -403,6 +404,10 @@ router.delete('/office-outside/:id', authorizeAdminOrAccounts, deleteOfficeOutsi
 
 // All routes below require admin authorization
 router.use(authorizeAdmin);
+
+/** §120 — Admin Demap: date-range list and demap with no OTP. */
+router.get('/leads/demap', getDemapLeads);
+router.post('/leads/demap', postDemapLeads);
 
 /** §BD — Subvendors + office-inside ledger (see BACKEND_SUBVENDORS.ts). */
 router.get('/subvendors/ledger', listSubvendorLedger);
