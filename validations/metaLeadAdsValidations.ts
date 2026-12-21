@@ -62,3 +62,42 @@ export const parseMetaLeadPagination = (
 
   return { page, limit };
 };
+
+const REVISION_PATTERN = /^[A-Za-z0-9._:-]{1,180}$/;
+
+export type MetaLeadLeadsQuery = {
+  page: number;
+  limit: number;
+  revision?: string;
+  since?: Date;
+};
+
+export const parseMetaLeadLeadsQuery = (
+  query: Request['query']
+): MetaLeadLeadsQuery | { error: string } => {
+  const pagination = parseMetaLeadPagination(query);
+  if ('error' in pagination) return pagination;
+
+  const revisionRaw = readSingleQueryValue(query.revision);
+  if (revisionRaw === null) return { error: 'revision is invalid' };
+  const revision = revisionRaw?.trim();
+  if (revision && !REVISION_PATTERN.test(revision)) {
+    return { error: 'revision is invalid' };
+  }
+
+  const sinceRaw = readSingleQueryValue(query.since);
+  if (sinceRaw === null) return { error: 'since is invalid' };
+  let since: Date | undefined;
+  if (sinceRaw) {
+    const parsed = new Date(sinceRaw);
+    if (Number.isNaN(parsed.getTime())) return { error: 'since is invalid' };
+    since = parsed;
+  }
+
+  return {
+    page: pagination.page,
+    limit: pagination.limit,
+    ...(revision ? { revision } : {}),
+    ...(since ? { since } : {})
+  };
+};

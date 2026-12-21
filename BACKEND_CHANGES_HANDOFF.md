@@ -4319,3 +4319,16 @@ Problem: OM PRAKASH SHARMA's call is stored under his name / another phone, not 
   `GET /api/hr/leads/search`, `/api/hr/calling-leads/search`, `/api/admin/leads/search`, `/api/admin/calling-leads/search`.
   Admin routes allow `admin | calling_reports | hr` (GET only).
 - Quotation stores and echoes `callingLeadId` (+`calling_lead_id`, `leadId`) regardless of phone match: create, list, dealer detail, and now **admin detail** (`GET /admin/quotations/:id`).
+
+---
+
+## 125. Dealer Calling Data DeepCall tab (**§DY**) — Dec 21 2026
+
+**Status: implemented** — REQUIRED **§DY** (FE notes **§120**) · `utils/deepcall/callingQueueTab.ts` · `controllers/callingLeadController.ts`
+
+- `GET /api/dealers/me/calling-queue/next` and `/current` return `deepcallLeads` / `deepcall_leads` and `deepcallCount` / `deepcall_count`.
+- `deepcallLeads` is this dealer's open DeepCall customers with `leadSource: "deepcall"` and no follow-up.
+- A DeepCall follow-up stays in `scheduledLeads` with `leadSource: "deepcall"`.
+- Queue order: in-progress, Social Media, normal Calling Data, then DeepCall.
+
+**Accept:** Harshita's queue returns her open DeepCall customers in `deepcallLeads`. A DeepCall follow-up stays on `scheduledLeads` with source DeepCall.

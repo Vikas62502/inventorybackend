@@ -16,9 +16,10 @@ const createMemoryStore = () => {
   const rows = new Map<string, MappedMetaLead>();
   const store: MetaLeadAdStore = {
     async upsert(record) {
-      const existed = rows.has(record.metaLeadId);
+      const previous = rows.get(record.metaLeadId);
+      if (previous && JSON.stringify(previous) === JSON.stringify(record)) return 'unchanged';
       rows.set(record.metaLeadId, record);
-      return existed ? 'updated' : 'inserted';
+      return previous ? 'updated' : 'inserted';
     }
   };
   return { rows, store };
@@ -57,7 +58,8 @@ describe('Meta Lead Ads sync', () => {
     assert.equal(first.inserted, 1);
     assert.equal(first.updated, 0);
     assert.equal(second.inserted, 0);
-    assert.equal(second.updated, 1);
+    assert.equal(second.updated, 0);
+    assert.equal(second.unchanged, 1);
     assert.equal(memory.rows.size, 1);
   });
 

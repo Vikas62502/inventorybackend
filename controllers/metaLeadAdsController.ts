@@ -1,7 +1,12 @@
 import { Request, Response } from 'express';
+import { Op } from 'sequelize';
 import { getMetaLeadAdsConfig } from '../config/metaLeadAds';
 import MetaLeadAd from '../models/MetaLeadAd';
 import { logError, logInfo, logWarn } from '../utils/loggerHelper';
+import {
+  listMetaLeadIdsChangedSince,
+  readMetaFormLeadsRevision
+} from '../utils/metaLeadAds/formLeadsRevision';
 import {
   getLeadForms,
   getPageIdentity,
@@ -16,7 +21,7 @@ import {
 } from '../utils/metaLeadAds/syncLeads';
 import {
   parseMetaLeadFormId,
-  parseMetaLeadPagination
+  parseMetaLeadLeadsQuery
 } from '../validations/metaLeadAdsValidations';
 import {
   assignmentFieldsForMetaLeads,
@@ -59,6 +64,12 @@ export type MetaLeadAdsControllerDeps = {
     page: number,
     limit: number
   ) => Promise<{ rows: StoredMetaLeadRow[]; count: number }>;
+  listChangedLeads?: (
+    formId: string,
+    since: Date,
+    limit: number
+  ) => Promise<{ rows: StoredMetaLeadRow[]; count: number; truncated: boolean }>;
+  readFormRevision?: (formId: string) => Promise<{ revision: string; total: number }>;
   syncLeads?: () => Promise<MetaLeadSyncResult>;
   getPageIdentity?: () => Promise<{ id: string; name?: string | null }>;
 };
@@ -139,6 +150,31 @@ const publicStoredLead = (row: StoredMetaLeadRow) => ({
   priority: row.priority ?? null
 });
 
+const mapStoredLeadRow = (row: MetaLeadAd): StoredMetaLeadRow => ({
+  id: row.id,
+  metaLeadId: row.metaLeadId,
+  pageId: row.pageId,
+  formId: row.formId,
+  formName: row.formName,
+  fullName: row.fullName,
+  phoneNumber: row.phoneNumber,
+  email: row.email,
+  fieldData: row.fieldData,
+  createdTime: row.createdTime,
+  adId: row.adId,
+  adName: row.adName,
+  campaignId: row.campaignId,
+  campaignName: row.campaignName,
+  adsetId: row.adsetId,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt
+});
+
+const leadOrder: Array<[string, string]> = [
+  ['createdTime', 'DESC'],
+  ['createdAt', 'DESC']
+];
+
 const defaultListStoredLeads = async (
   formId: string,
   page: number,
@@ -146,40 +182,41 @@ const defaultListStoredLeads = async (
 ): Promise<{ rows: StoredMetaLeadRow[]; count: number }> => {
   const { rows, count } = await MetaLeadAd.findAndCountAll({
     where: { formId },
-    order: [
-      ['createdTime', 'DESC'],
-      ['createdAt', 'DESC']
-    ],
+    order: leadOrder,
     offset: (page - 1) * limit,
     limit
   });
   return {
     count,
-    rows: rows.map((row) => ({
-      id: row.id,
-      metaLeadId: row.metaLeadId,
-      pageId: row.pageId,
-      formId: row.formId,
-      formName: row.formName,
-      fullName: row.fullName,
-      phoneNumber: row.phoneNumber,
-      email: row.email,
-      fieldData: row.fieldData,
-      createdTime: row.createdTime,
-      adId: row.adId,
-      adName: row.adName,
-      campaignId: row.campaignId,
-      campaignName: row.campaignName,
-      adsetId: row.adsetId,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt
-    }))
+    rows: rows.map(mapStoredLeadRow)
   };
+};
+
+const CHANGED_LEAD_CAP = 100;
+
+const defaultListChangedLeads = async (
+  formId: string,
+  since: Date,
+  limit: number
+): Promise<{ rows: StoredMetaLeadRow[]; count: number; truncated: boolean }> => {
+  const total = await MetaLeadAd.count({ where: { formId } });
+  const changedIds = await listMetaLeadIdsChangedSince(formId, since);
+  if (changedIds.length > Math.max(limit, CHANGED_LEAD_CAP)) {
+    return { rows: [], count: total, truncated: true };
+  }
+  if (!changedIds.length) return { rows: [], count: total, truncated: false };
+  const rows = await MetaLeadAd.findAll({
+    where: { formId, metaLeadId: { [Op.in]: changedIds } },
+    order: leadOrder
+  });
+  return { rows: rows.map(mapStoredLeadRow), count: total, truncated: false };
 };
 
 export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}) => {
   const listForms = deps.listForms || (() => getLeadForms());
   const listStoredLeads = deps.listStoredLeads || defaultListStoredLeads;
+  const listChangedLeads = deps.listChangedLeads || defaultListChangedLeads;
+  const readFormRevision = deps.readFormRevision || readMetaFormLeadsRevision;
   const syncLeads = deps.syncLeads || (() => withMetaLeadSyncLock(() => syncMetaLeadAds()));
   const readPageIdentity = deps.getPageIdentity || (() => getPageIdentity());
   let syncInFlight = false;
@@ -210,44 +247,100 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
       return;
     }
 
-    const pagination = parseMetaLeadPagination(req.query);
-    if ('error' in pagination) {
-      sendError(res, 400, 'VAL_001', pagination.error);
+    const query = parseMetaLeadLeadsQuery(req.query);
+    if ('error' in query) {
+      sendError(res, 400, 'VAL_001', query.error);
       return;
     }
 
-    try {
-      const { rows, count } = await listStoredLeads(formId, pagination.page, pagination.limit);
+    const checkedAt = new Date();
+    const paginationFor = (total: number) => ({
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.limit)
+    });
+
+    const enrichLeads = async (rows: StoredMetaLeadRow[]) => {
       const assignmentByMetaId = await assignmentFieldsForMetaLeads(rows.map((row) => row.metaLeadId)).catch(
         () => new Map()
       );
-      const leads = rows.map((row) => {
+      return rows.map((row) => {
         const assignment = assignmentByMetaId.get(row.metaLeadId);
-        return {
+        return publicStoredLead({
           ...row,
           campaignName: row.formName || row.campaignName,
           assignedDealerId: assignment?.assignedDealerId ?? null,
           assignedDealerName: assignment?.assignedDealerName ?? null,
           priority: assignment?.priority ?? metaLeadPriority(row.fieldData)
-        };
+        });
       });
+    };
+
+    try {
+      let revision = '';
+      let revisionTotal = 0;
+      try {
+        const snapshot = await readFormRevision(formId);
+        revision = snapshot.revision;
+        revisionTotal = snapshot.total;
+      } catch {
+        revision = '';
+      }
+
+      if (query.revision && revision && query.revision === revision) {
+        logInfo('Meta stored leads unchanged', { formId, page: query.page, limit: query.limit });
+        res.status(200).json({
+          success: true,
+          data: {
+            formId,
+            unchanged: true,
+            delta: false,
+            revision,
+            checkedAt: checkedAt.toISOString(),
+            leads: [],
+            pagination: paginationFor(revisionTotal)
+          }
+        });
+        return;
+      }
+
+      let delta = false;
+      let rows: StoredMetaLeadRow[] = [];
+      let count = 0;
+      if (query.since && query.page === 1) {
+        const changed = await listChangedLeads(formId, query.since, query.limit);
+        if (!changed.truncated) {
+          delta = true;
+          rows = changed.rows;
+          count = changed.count;
+        }
+      }
+      if (!delta) {
+        const pageResult = await listStoredLeads(formId, query.page, query.limit);
+        rows = pageResult.rows;
+        count = pageResult.count;
+      }
+
+      const leads = await enrichLeads(rows);
       logInfo('Meta stored leads listed', {
         formId,
-        page: pagination.page,
-        limit: pagination.limit,
-        total: count
+        page: query.page,
+        limit: query.limit,
+        total: count,
+        delta,
+        returned: leads.length
       });
       res.status(200).json({
         success: true,
         data: {
           formId,
-          leads: leads.map(publicStoredLead),
-          pagination: {
-            page: pagination.page,
-            limit: pagination.limit,
-            total: count,
-            totalPages: count === 0 ? 0 : Math.ceil(count / pagination.limit)
-          }
+          unchanged: false,
+          delta,
+          revision: revision || null,
+          checkedAt: checkedAt.toISOString(),
+          leads,
+          pagination: paginationFor(count)
         }
       });
     } catch {
@@ -276,6 +369,7 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
         fetched: result.fetched,
         inserted: result.inserted,
         updated: result.updated,
+        unchanged: result.unchanged || 0,
         failed: result.failed
       });
       res.status(200).json({
@@ -284,6 +378,7 @@ export const createMetaLeadAdsController = (deps: MetaLeadAdsControllerDeps = {}
           fetched: result.fetched,
           inserted: result.inserted,
           updated: result.updated,
+          unchanged: result.unchanged || 0,
           failed: result.failed
         }
       });

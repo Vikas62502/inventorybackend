@@ -2,6 +2,8 @@ import type { Request, Response } from 'express';
 import { Op, QueryTypes, type WhereOptions } from 'sequelize';
 import sequelize from '../config/database';
 import DeepcallCallReport from '../models/DeepcallCallReport';
+import CallingLead from '../models/CallingLead';
+import DealerLeadAssignment from '../models/DealerLeadAssignment';
 import { logError } from '../utils/loggerHelper';
 import { redactDeepcallSecrets } from '../utils/deepcall/v2Client';
 import {
@@ -58,6 +60,78 @@ const posInt = (v: unknown, fallback: number, max: number): number => {
 };
 
 const flag = (v: unknown): boolean => v === true || v === 'true' || v === '1' || v === 1;
+
+const lastTenDigits = (value: unknown): string => String(value ?? '').replace(/\D/g, '').slice(-10);
+
+type DeepcallLeadMatch = {
+  customerName: string | null;
+  leadSource: string | null;
+  nextFollowUpAt: string | null;
+  followUpStage: number | null;
+};
+
+const listDeepcallFollowUpLastTens = async (): Promise<string[]> => {
+  const rows = (await sequelize.query(
+    `SELECT DISTINCT right(regexp_replace(COALESCE(l."mobileNormalized", ''), '\\D', '', 'g'), 10) AS last
+     FROM calling_leads l
+     JOIN LATERAL (
+       SELECT "nextFollowUpAt"
+       FROM dealer_lead_assignments
+       WHERE "leadId" = l.id
+       ORDER BY "assignedAt" DESC, "createdAt" DESC
+       LIMIT 1
+     ) a ON true
+     WHERE a."nextFollowUpAt" IS NOT NULL
+       AND length(right(regexp_replace(COALESCE(l."mobileNormalized", ''), '\\D', '', 'g'), 10)) = 10`,
+    { type: QueryTypes.SELECT }
+  )) as Array<{ last?: string }>;
+  return rows.map((row) => String(row.last || '')).filter((value) => value.length === 10);
+};
+
+const loadDeepcallLeadMatches = async (numbers: Array<string | null | undefined>): Promise<Map<string, DeepcallLeadMatch>> => {
+  const matches = new Map<string, DeepcallLeadMatch>();
+  const lasts = Array.from(new Set(numbers.map(lastTenDigits).filter((value) => value.length === 10)));
+  if (!lasts.length) return matches;
+
+  const leads = await CallingLead.findAll({
+    where: {
+      [Op.or]: lasts.flatMap((last) => [
+        { mobileNormalized: last },
+        { mobileNormalized: { [Op.like]: `%${last}` } }
+      ])
+    },
+    attributes: ['id', 'name', 'mobileNormalized', 'leadSource']
+  });
+  if (!leads.length) return matches;
+
+  const leadIds = leads.map((lead) => lead.id);
+  const assignments = await DealerLeadAssignment.findAll({
+    where: { leadId: { [Op.in]: leadIds } },
+    attributes: ['leadId', 'nextFollowUpAt', 'followUpStage', 'assignedAt', 'createdAt'],
+    order: [
+      ['assignedAt', 'DESC'],
+      ['createdAt', 'DESC']
+    ]
+  });
+  const followUpByLead = new Map<string, DealerLeadAssignment>();
+  for (const assignment of assignments) {
+    if (!followUpByLead.has(assignment.leadId)) followUpByLead.set(assignment.leadId, assignment);
+  }
+
+  for (const lead of leads) {
+    const key = lastTenDigits(lead.mobileNormalized);
+    if (!key || matches.has(key)) continue;
+    const assignment = followUpByLead.get(lead.id);
+    const followUpAt = assignment?.nextFollowUpAt ? new Date(assignment.nextFollowUpAt) : null;
+    matches.set(key, {
+      customerName: lead.name || null,
+      leadSource: lead.leadSource || null,
+      nextFollowUpAt: followUpAt && !Number.isNaN(followUpAt.getTime()) ? followUpAt.toISOString() : null,
+      followUpStage: assignment?.followUpStage ?? null
+    });
+  }
+  return matches;
+};
 
 const parseEmployeeParams = (src: Record<string, unknown>): { ok: true; value: DeepcallEmployeeListParams } | { ok: false; message: string } => {
   const value: DeepcallEmployeeListParams = {};
@@ -185,6 +259,15 @@ const buildReportWhere = (
     if (!Number.isInteger(n)) return { ok: false, message: 'masterAgent must be an integer' };
     and.push({ masterAgent: n });
   }
+  if (q.dealerId != null && q.dealerId !== '') {
+    const dealerId = String(q.dealerId).trim();
+    if (!dealerId) return { ok: false, message: 'dealerId is required' };
+    and.push(
+      sequelize.literal(`"master_agent" IN (
+        SELECT agent_id FROM deepcall_agent_dealers WHERE dealer_id = ${sequelize.escape(dealerId)}
+      )`)
+    );
+  }
   const number = str(q.cNumber) ?? str(q.search);
   if (number) {
     const digits = number.replace(/[^\d]/g, '');
@@ -215,22 +298,55 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
   const page = posInt(q.page, 1, 100_000);
   const limit = posInt(q.limit, 20, 200);
   const includePayload = flag(q.includePayload);
+  const followUpOnly = flag(q.followUp) || flag(q.follow_up);
 
   try {
+    let where: WhereOptions = built.where;
+    if (followUpOnly) {
+      const lasts = await listDeepcallFollowUpLastTens();
+      if (!lasts.length) {
+        res.status(200).json({
+          success: true,
+          data: {
+            reports: [],
+            pagination: { page, limit, total: 0, totalPages: 0 },
+            agentsEnriched: false
+          }
+        });
+        return;
+      }
+      where = {
+        [Op.and]: [
+          built.where,
+          sequelize.where(
+            sequelize.fn(
+              'right',
+              sequelize.fn('regexp_replace', sequelize.col('c_number'), '[^0-9]', '', 'g'),
+              10
+            ),
+            { [Op.in]: lasts }
+          )
+        ]
+      };
+    }
     const [{ rows, count }, agents] = await Promise.all([
       DeepcallCallReport.findAndCountAll({
-        where: built.where,
+        where,
         order: [['receivedAt', 'DESC']],
         limit,
         offset: (page - 1) * limit
       }),
       loadAgentMapSafe()
     ]);
+    const leadMatches = await loadDeepcallLeadMatches(rows.map((row) => row.cNumber)).catch(
+      () => new Map<string, DeepcallLeadMatch>()
+    );
 
     const data = rows.map((row) => {
       const plain = row.get({ plain: true }) as DeepcallCallReport;
       const payload = (plain.payload ?? {}) as Record<string, unknown>;
       const aH = asIntArray(payload.aH);
+      const lead = leadMatches.get(lastTenDigits(plain.cNumber));
       return {
         id: plain.id,
         callId: plain.callId,
@@ -239,6 +355,10 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
         did: plain.did,
         campId: plain.campId,
         cNumber: plain.cNumber,
+        customerName: lead?.customerName ?? null,
+        leadSource: lead?.leadSource || 'deepcall',
+        nextFollowUpAt: lead?.nextFollowUpAt ?? null,
+        followUpStage: lead?.followUpStage ?? null,
         masterAgent: plain.masterAgent,
         agent: toAgentSummary(plain.masterAgent != null ? agents.map.get(plain.masterAgent) : null),
         agentsCalled: aH.map((id) => ({

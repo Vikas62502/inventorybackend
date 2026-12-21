@@ -3341,6 +3341,20 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 
 ---
 
+## §DY — Dealer Calling Data DeepCall tab — Dec 21 2026
+
+**Status: implemented** — HANDOFF **§125** · FE **§120** · `utils/deepcall/callingQueueTab.ts`
+
+| # | Deliverable |
+|---|-------------|
+| **A** | `GET /api/dealers/me/calling-queue/next` and `/current` return `deepcallLeads` and `deepcallCount` |
+| **B** | Each row is an open DeepCall customer with `leadSource: "deepcall"` and no follow-up |
+| **C** | A DeepCall follow-up stays in `scheduledLeads` with `leadSource: "deepcall"` |
+
+**Accept:** The dealer DeepCall tab is filled from `deepcallLeads`. DeepCall follow-ups stay on the follow-up list with source DeepCall.
+
+---
+
 ## File index (May–June 2026 handoff)
 
 | Doc / code | Topics |

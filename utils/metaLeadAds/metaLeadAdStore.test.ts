@@ -62,6 +62,12 @@ describe('Meta Lead Ads database upsert', () => {
     assert.equal(rows[0].fullName, 'Test Person');
     assert.deepEqual(rows[0].fieldData, second!.fieldData);
 
+    const updatedAt = rows[0].updatedAt.getTime();
+    const unchanged = await sequelizeMetaLeadAdStore.upsert(second!);
+    assert.equal(unchanged, 'unchanged');
+    const afterRepeat = await MetaLeadAd.findOne({ where: { metaLeadId: TEST_LEAD_ID } });
+    assert.equal(afterRepeat?.updatedAt.getTime(), updatedAt);
+
     await assert.rejects(() =>
       MetaLeadAd.create({
         id: randomUUID(),

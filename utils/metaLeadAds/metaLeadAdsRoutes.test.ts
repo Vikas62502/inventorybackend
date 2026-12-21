@@ -121,7 +121,7 @@ describe('Meta Lead Ads API routes', () => {
       listForms: async () => [{ id: 'form-1', name: 'Form', status: 'ACTIVE' }],
       syncLeads: async () => {
         syncCalls += 1;
-        return { fetched: 1, inserted: 1, updated: 0, failed: 0 };
+        return { fetched: 1, inserted: 1, updated: 0, unchanged: 0, failed: 0 };
       }
     });
 
@@ -234,6 +234,64 @@ describe('Meta Lead Ads API routes', () => {
       const invalidForm = await request(baseUrl, '/api/meta/lead-forms/bad$id/leads', { token });
       assert.equal(invalidForm.status, 400);
       assert.equal(invalidForm.body.error.message, 'formId is invalid');
+
+      assert.equal(typeof pageOne.body.data.revision, 'string');
+      assert.equal(pageOne.body.data.unchanged, false);
+      const revision = pageOne.body.data.revision as string;
+      const checkedAt = pageOne.body.data.checkedAt as string;
+
+      const unchanged = await request(
+        baseUrl,
+        `/api/meta/lead-forms/${FORM_ID}/leads?page=1&limit=2&revision=${encodeURIComponent(revision)}`,
+        { token }
+      );
+      assert.equal(unchanged.status, 200);
+      assert.equal(unchanged.body.data.unchanged, true);
+      assert.equal(unchanged.body.data.leads.length, 0);
+      assert.equal(unchanged.body.data.revision, revision);
+      assert.equal(unchanged.body.data.pagination.total, 3);
+
+      const invalidRevision = await request(
+        baseUrl,
+        `/api/meta/lead-forms/${FORM_ID}/leads?revision=bad$id`,
+        { token }
+      );
+      assert.equal(invalidRevision.status, 400);
+
+      const addedId = `${FORM_ID}-lead-new`;
+      await MetaLeadAd.create({
+        id: randomUUID(),
+        metaLeadId: addedId,
+        pageId: 'page-step3',
+        formId: FORM_ID,
+        formName: 'Step 3 Form',
+        fullName: 'Stored Lead New',
+        phoneNumber: '9000000009',
+        email: 'stored-new@example.com',
+        fieldData: [{ name: 'custom_question', values: ['yes'] }],
+        createdTime: new Date(),
+        adId: 'ad-1',
+        adName: 'Ad',
+        campaignId: 'camp-1',
+        campaignName: 'Campaign',
+        adsetId: 'set-1'
+      });
+
+      try {
+        const delta = await request(
+          baseUrl,
+          `/api/meta/lead-forms/${FORM_ID}/leads?page=1&limit=2&revision=${encodeURIComponent(revision)}&since=${encodeURIComponent(checkedAt)}`,
+          { token }
+        );
+        assert.equal(delta.status, 200);
+        assert.equal(delta.body.data.unchanged, false);
+        assert.equal(delta.body.data.delta, true);
+        assert.equal(delta.body.data.pagination.total, 4);
+        assert.equal(delta.body.data.leads.some((lead: { metaLeadId: string }) => lead.metaLeadId === addedId), true);
+        assert.notEqual(delta.body.data.revision, revision);
+      } finally {
+        await MetaLeadAd.destroy({ where: { metaLeadId: addedId } });
+      }
     } finally {
       await closeServer(server);
     }
@@ -249,7 +307,7 @@ describe('Meta Lead Ads API routes', () => {
       syncLeads: async () => {
         started += 1;
         await gate;
-        return { fetched: 0, inserted: 0, updated: 0, failed: 0 };
+        return { fetched: 0, inserted: 0, updated: 0, unchanged: 0, failed: 0 };
       }
     });
     const token = sign(ids.adminId, 'admin');
@@ -275,14 +333,14 @@ describe('Meta Lead Ads API routes', () => {
 
   it('returns sync counts and maps upstream errors without leaking details', async () => {
     const { server, baseUrl } = await listen({
-      syncLeads: async () => ({ fetched: 4, inserted: 2, updated: 1, failed: 1 })
+      syncLeads: async () => ({ fetched: 4, inserted: 2, updated: 1, unchanged: 3, failed: 1 })
     });
     const token = sign(ids.hrId, 'hr');
 
     try {
       const ok = await request(baseUrl, '/api/meta/sync-leads', { method: 'POST', token });
       assert.equal(ok.status, 200);
-      assert.deepEqual(ok.body.data, { fetched: 4, inserted: 2, updated: 1, failed: 1 });
+      assert.deepEqual(ok.body.data, { fetched: 4, inserted: 2, updated: 1, unchanged: 3, failed: 1 });
       assertNoSecrets(ok.text);
     } finally {
       await closeServer(server);

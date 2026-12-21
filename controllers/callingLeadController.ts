@@ -43,6 +43,15 @@ import {
 } from '../utils/callingAlertNotification';
 import { followUpStageApiFields, nextFollowUpStage } from '../utils/callingFollowUpStage';
 import {
+  applyDeepcallSourceToCallingRows,
+  callingActionSourceFilterSql,
+  type CallingReportSourceFilter
+} from '../utils/deepcall/callingReportSource';
+import {
+  dealerDeepcallTabFields,
+  isDeepcallQueueLead
+} from '../utils/deepcall/callingQueueTab';
+import {
   dedupeApprovedSyntheticsAgainstActions,
   loadApprovedQuotationSyntheticActions
 } from '../utils/callingReportApprovedQuotations';
@@ -1975,13 +1984,16 @@ const CALLING_ACTION_IS_SOCIAL_SQL = `(
   OR LOWER(COALESCE("lead"."platform", '')) IN ('ig', 'fb', 'meta', 'instagram', 'facebook')
 )`;
 
-type CallingSourceFilter = 'social' | 'normal';
+type CallingSourceFilter = CallingReportSourceFilter;
 type CallingConnectionFilter = 'connected' | 'not_connected';
 
 const parseCallingSourceFilter = (raw: unknown): CallingSourceFilter | null => {
   const value = String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (['social', 'social_media', 'google_sheet', 'meta'].includes(value)) return 'social';
   if (['normal', 'calling', 'calling_data', 'csv'].includes(value)) return 'normal';
+  if (value === 'deepcall' || value === 'deep_call') return 'deepcall';
+  if (value === 'reference') return 'reference';
+  if (value === 'whatsapp_ads' || value === 'whatsapp' || value === 'whats_app_ads') return 'whatsapp_ads';
   return null;
 };
 
@@ -2162,14 +2174,13 @@ const buildCallingActionsFilter = (req: Request, options: { cardsOnly?: boolean 
   } else {
     (filter as any).action = { [Op.in]: REPORT_ACTIONS };
   }
-  if (options.cardsOnly) return filter;
   const source = parseCallingSourceFilter(req.query.source ?? req.query.sourceFilter ?? req.query.source_filter);
   if (source) {
-    const socialSql = Sequelize.literal(CALLING_ACTION_IS_SOCIAL_SQL);
-    const sourceClause = source === 'social' ? socialSql : Sequelize.literal(`NOT ${CALLING_ACTION_IS_SOCIAL_SQL}`);
+    const sourceClause = Sequelize.literal(callingActionSourceFilterSql(source, CALLING_ACTION_IS_SOCIAL_SQL));
     const existingAnd = (filter as any)[Op.and];
     (filter as any)[Op.and] = [...(Array.isArray(existingAnd) ? existingAnd : []), sourceClause];
   }
+  if (options.cardsOnly) return filter;
   // §DQ — exact lead filter (Customer Journey: quotation.callingLeadId → that lead's calls).
   const leadIdFilter = String(
     req.query.leadId ?? req.query.lead_id ?? req.query.callingLeadId ?? req.query.calling_lead_id ?? ''
@@ -2486,6 +2497,8 @@ const buildCallingActionsResponse = async (req: Request) => {
     dealerName: `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim()
   }));
 
+  await applyDeepcallSourceToCallingRows(mergedActionRows);
+
   const dialledActions = filterDialledActions(mergedActionRows);
   const connectedActions = dialledActions.filter((row: any) => classifyActionStage(row) === 'connected');
   const notConnectedActions = dialledActions.filter((row: any) => classifyActionStage(row) === 'not_connected');
@@ -2573,7 +2586,8 @@ const buildCallingActionsSummaryOnly = async (req: Request) => {
     req.query.endDate || req.query.end_date || req.query.toDate || req.query.to_date || ''
   );
   const range = String(req.query.range || req.query.dateRange || '');
-  const cacheKey = `sum:${dealerId}:${startDate}:${endDate}:${range}`;
+  const source = String(req.query.source ?? req.query.sourceFilter ?? req.query.source_filter ?? '');
+  const cacheKey = `sum:${dealerId}:${startDate}:${endDate}:${range}:${source}`;
   const cached = callingSummaryCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.summary;
@@ -2585,7 +2599,7 @@ const buildCallingActionsSummaryOnly = async (req: Request) => {
       {
         model: CallingLead,
         as: 'lead',
-        attributes: ['id'],
+        attributes: ['id', 'leadSource', 'mobile', 'mobileNormalized', 'sheetSourceId', 'platform'],
         required: false
       }
     ],
@@ -3154,7 +3168,7 @@ const buildCallingLeadQueuePayload = async (
   const statusCategory = normalizeStatusCategory(parsedRemark.statusCategory);
   const statusText = parsedRemark.status;
 
-  return withCallingRemarkApiAliases({
+  const payload = withCallingRemarkApiAliases({
     leadId: assignment.leadId,
     id: assignment.leadId,
     name: lead?.name || '',
@@ -3187,6 +3201,8 @@ const buildCallingLeadQueuePayload = async (
       { followUp: String(assignment.status || '').toLowerCase() === 'rescheduled' }
     )
   });
+  await applyDeepcallSourceToCallingRows([payload]);
+  return payload;
 };
 
 const patchDealerCallingLeadCustomerNote = async (req: Request, res: Response): Promise<void> => {
@@ -4041,7 +4057,7 @@ const mapAssignmentRowsToQueueLeads = async (dealerId: string, rows: any[]) => {
     logError('assignee dealer name lookup failed (non-fatal)', error, { dealerId });
   }
 
-  return rows
+  const leads = rows
     .map((row: any) => {
       const lead = row.lead;
       if (!lead) return null;
@@ -4089,6 +4105,8 @@ const mapAssignmentRowsToQueueLeads = async (dealerId: string, rows: any[]) => {
       });
     })
     .filter(Boolean) as any[];
+  await applyDeepcallSourceToCallingRows(leads);
+  return leads;
 };
 
 /** §AT — detect social/sheet row from API echo fields (SPA isSocialMediaCallingLead). */
@@ -4109,20 +4127,22 @@ const isSocialQueueLead = (row: any): boolean => {
   return ['ig', 'fb', 'meta', 'instagram', 'facebook'].includes(platform);
 };
 
-/** §AT — in_progress → social → raw → FIFO (matches SPA dealerAssignedQueue). */
+/** §AT — in_progress → social → calling data → DeepCall → FIFO. DeepCall new customers stay on the DeepCall tab. */
 const sortCallableQueueLeads = (queue: any[]): any[] => {
   const queuedAtMs = (row: any) => {
     const raw = row?.queuedAt || row?.assignedAt || row?.actionAt || null;
     const ms = raw ? new Date(raw).getTime() : NaN;
     return Number.isFinite(ms) ? ms : Number.MAX_SAFE_INTEGER;
   };
+  const rank = (row: any) => {
+    if (row?.status === 'in_progress') return 0;
+    if (isSocialQueueLead(row)) return 1;
+    if (isDeepcallQueueLead(row)) return 3;
+    return 2;
+  };
   return [...queue].sort((a, b) => {
-    const aIn = a?.status === 'in_progress' ? 0 : 1;
-    const bIn = b?.status === 'in_progress' ? 0 : 1;
-    if (aIn !== bIn) return aIn - bIn;
-    const aSoc = isSocialQueueLead(a) ? 0 : 1;
-    const bSoc = isSocialQueueLead(b) ? 0 : 1;
-    if (aSoc !== bSoc) return aSoc - bSoc;
+    const rankDiff = rank(a) - rank(b);
+    if (rankDiff !== 0) return rankDiff;
     return queuedAtMs(a) - queuedAtMs(b);
   });
 };
@@ -4156,6 +4176,7 @@ const buildCallableQueue = async (
   }
 
   const mapped = await mapAssignmentRowsToQueueLeads(dealerId, rows as any[]);
+  await applyDeepcallSourceToCallingRows(mapped);
   return sortCallableQueueLeads(mapped);
 };
 
@@ -4276,9 +4297,11 @@ const buildScheduledLeads = async (dealerId: string) => {
     rows.map((row: any) => row.lead?.batchId).filter(Boolean)
   );
 
-  return dedupeScheduledLeadsByLeadId(
-    rows.map((row: any) => mapAssignmentToScheduledLead(row, latestStatusMap, uploadBatchById))
-  ).filter(isScheduledTabLead);
+  return applyDeepcallSourceToCallingRows(
+    dedupeScheduledLeadsByLeadId(
+      rows.map((row: any) => mapAssignmentToScheduledLead(row, latestStatusMap, uploadBatchById))
+    ).filter(isScheduledTabLead)
+  );
 };
 
 /** Scheduled tab = Connected + Decision Pending only (not-connected callbacks stay off it). */
@@ -4503,7 +4526,7 @@ const loadLatestDealerActionsPerLead = async (dealerId: string, searchRaw: unkno
     where: { [Op.and]: whereAnd },
     order: [['actionAt', 'DESC'], ['id', 'DESC']]
   });
-  return rows.map((row: any) => callingActionToApiJson(row));
+  return applyDeepcallSourceToCallingRows(rows.map((row: any) => callingActionToApiJson(row)));
 };
 
 /** Slice the classified list, then load lead details only for the returned page. */
@@ -4516,8 +4539,10 @@ const paginateItems = async (items: any[], page: number, limit: number, offset: 
       })
     : [];
   const byId = new Map(rows.map((row: any) => [String(row.id), callingActionToApiJson(row)]));
+  const pageItems = pageIds.map((id) => byId.get(id)).filter(Boolean) as any[];
+  await applyDeepcallSourceToCallingRows(pageItems);
   return {
-    items: pageIds.map((id) => byId.get(id)).filter(Boolean),
+    items: pageItems,
     pagination: buildPagination(page, limit, items.length)
   };
 };
@@ -4639,7 +4664,7 @@ const buildRecentActions = async (dealerId: string, limit = 1000) => {
     out.push(callingActionToApiJson(row));
     if (out.length >= limit) break;
   }
-  return out;
+  return applyDeepcallSourceToCallingRows(out);
 };
 
 /** §4.5.1 / §E.1 — open in_progress row is currentLead; omit nextLead until Submit.
@@ -4718,6 +4743,7 @@ const buildDealerQueueSnapshot = async (
       scheduled: counts.scheduledCount,
       completed: counts.completedCount
     },
+    ...dealerDeepcallTabFields(queue),
     scheduledLeads,
     upcomingFollowUps: scheduledLeads,
     rescheduledLeads: scheduledLeads,
@@ -4743,6 +4769,10 @@ const emptyCallingQueueSnapshot = () => ({
   scheduledCount: 0,
   completedCount: 0,
   counts: { pending: 0, queued: 0, scheduled: 0, completed: 0 },
+  deepcallLeads: [],
+  deepcall_leads: [],
+  deepcallCount: 0,
+  deepcall_count: 0,
     scheduledLeads: [],
     upcomingFollowUps: [],
     rescheduledLeads: [],
@@ -5124,6 +5154,7 @@ export const getDealerCallingNotifications = async (req: Request, res: Response)
       pendingLeads: newLeads,
       leads: newLeads,
       queue: newLeads,
+      ...dealerDeepcallTabFields(newLeads),
       scheduledLeads: followUps,
       upcomingFollowUps: followUps,
       lead: snapshot.lead,
@@ -5145,6 +5176,10 @@ export const getDealerCallingNotifications = async (req: Request, res: Response)
       pendingLeads: [],
       leads: [],
       queue: [],
+      deepcallLeads: [],
+      deepcall_leads: [],
+      deepcallCount: 0,
+      deepcall_count: 0,
       scheduledLeads: [],
       upcomingFollowUps: [],
       lead: null,

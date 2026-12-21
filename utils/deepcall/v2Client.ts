@@ -1,4 +1,5 @@
-import { getDeepcallAuthFields, getDeepcallConfig } from '../../config/deepcall';
+import { canLoginDeepcallPanel, getDeepcallAuthFields, getDeepcallConfig } from '../../config/deepcall';
+import { DeepcallPanelLoginError, clearDeepcallPanelSession, getDeepcallPanelSsid } from './panelLogin';
 
 /** Error carrying Deepcall's own error code (1000, 1014, 1015, …) for the caller to map. */
 export class DeepcallApiError extends Error {
@@ -67,7 +68,30 @@ const upstreamErrorOf = (json: Record<string, unknown>): { code: number | null; 
   };
 };
 
-export const isDeepcallConfigured = (): boolean => getDeepcallAuthFields() != null;
+export const isDeepcallConfigured = (): boolean =>
+  getDeepcallAuthFields() != null || canLoginDeepcallPanel();
+
+const resolveAuthFields = async (): Promise<Record<string, string> | null> => {
+  const direct = getDeepcallAuthFields();
+  if (direct) return direct;
+  if (!canLoginDeepcallPanel()) return null;
+  try {
+    return { ssid: await getDeepcallPanelSsid() };
+  } catch (error) {
+    if (error instanceof DeepcallPanelLoginError) {
+      throw new DeepcallApiError(error.kind, error.message);
+    }
+    throw error;
+  }
+};
+
+const sessionRejected = (error: unknown): boolean => {
+  if (!(error instanceof DeepcallApiError)) return false;
+  if (error.kind === 'bad_response') return true;
+  if (error.kind !== 'upstream') return false;
+  const message = error.message.toLowerCase();
+  return error.deepcallCode === 1014 || message.includes('ssid') || message.includes('session') || message.includes('login');
+};
 
 /**
  * POST JSON to Deepcall. `path` is the full path including `/api/v2/...` (or `/api/v3/...`).
@@ -79,53 +103,67 @@ export async function callDeepcall(
   opts: { auth?: 'v2' | 'ctc'; timeoutMs?: number } = {}
 ): Promise<DeepcallCallResult> {
   const cfg = getDeepcallConfig();
-  const auth = getDeepcallAuthFields(cfg);
+  const auth = await resolveAuthFields();
   if (!auth) {
     throw new DeepcallApiError(
       'not_configured',
-      'Deepcall credentials missing. Set DEEPCALL_USER_ID + DEEPCALL_TOKEN (or DEEPCALL_SSID).'
+      'DeepCall login is not configured. Set the DeepCall user id and password.'
     );
   }
 
-  let authFields: Record<string, string> = auth;
-  if (opts.auth === 'ctc') {
-    if (!cfg.userId || !cfg.token) {
+  const send = async (authFieldsIn: Record<string, string>): Promise<DeepcallCallResult> => {
+    let authFields: Record<string, string> = authFieldsIn;
+    if (opts.auth === 'ctc') {
+      if (!cfg.userId || !cfg.token) {
+        throw new DeepcallApiError(
+          'not_configured',
+          'Click-to-Call needs DEEPCALL_USER_ID + DEEPCALL_TOKEN (ssid is not supported).'
+        );
+      }
+      authFields = { user_id: cfg.userId, token: cfg.token };
+    }
+
+    const body = { ...stripAuthKeys(payload), ...authFields };
+    const timeoutMs = opts.timeoutMs ?? cfg.timeoutMs;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    let res: Response;
+    try {
+      res = await fetch(`${cfg.baseUrl}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new DeepcallApiError('timeout', `Deepcall request timed out after ${timeoutMs}ms`);
+      }
       throw new DeepcallApiError(
-        'not_configured',
-        'Click-to-Call needs DEEPCALL_USER_ID + DEEPCALL_TOKEN (ssid is not supported).'
+        'network',
+        `Deepcall request failed: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-    authFields = { user_id: cfg.userId, token: cfg.token };
-  }
+    return readDeepcallResponse(res, timer);
+  };
 
-  const body = { ...stripAuthKeys(payload), ...authFields };
-  const timeoutMs = opts.timeoutMs ?? cfg.timeoutMs;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  let res: Response;
   try {
-    res = await fetch(`${cfg.baseUrl}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(body),
-      signal: controller.signal
-    });
+    return await send(auth);
   } catch (error) {
-    clearTimeout(timer);
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new DeepcallApiError('timeout', `Deepcall request timed out after ${timeoutMs}ms`);
-    }
-    throw new DeepcallApiError(
-      'network',
-      `Deepcall request failed: ${error instanceof Error ? error.message : String(error)}`
-    );
+    if (!auth.ssid || getDeepcallAuthFields() || !sessionRejected(error)) throw error;
+    clearDeepcallPanelSession();
+    const refreshed = await resolveAuthFields();
+    if (!refreshed) throw error;
+    return send(refreshed);
   }
+}
 
+async function readDeepcallResponse(res: Response, timer: NodeJS.Timeout): Promise<DeepcallCallResult> {
   try {
     const contentType = res.headers.get('content-type') || '';
     if (!/json/i.test(contentType) && res.ok && contentType) {
-      // PDF / CSV / audio downloads.
       const buf = Buffer.from(await res.arrayBuffer());
       return {
         kind: 'binary',

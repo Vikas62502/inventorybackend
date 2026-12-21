@@ -7,13 +7,18 @@ import { Customer, Dealer, Quotation } from '../models/index-quotation';
 import CallingLead from '../models/CallingLead';
 import CallingLeadUploadBatch from '../models/CallingLeadUploadBatch';
 import { callingActionSourceFields } from './callingQueueSocialFields';
+import {
+  applyDeepcallSourceToCallingRows,
+  callingRowMatchesSourceFilter,
+  type CallingReportSourceFilter
+} from './deepcall/callingReportSource';
 
 export type ApprovedQuotationSyntheticFilter = {
   dealerId?: string;
   rangeStart?: Date | null;
   rangeEnd?: Date | null;
   search?: string;
-  source?: 'social' | 'normal' | null;
+  source?: CallingReportSourceFilter | null;
   limit?: number;
 };
 
@@ -155,7 +160,8 @@ export const loadApprovedQuotationSyntheticActions = async (
             'externalId',
             'name',
             'mobile',
-            'altMobile'
+            'altMobile',
+            'leadSource'
           ]
         })
       : Promise.resolve([])
@@ -195,9 +201,6 @@ export const loadApprovedQuotationSyntheticActions = async (
     const batch = lead?.batchId ? batchMap.get(lead.batchId) || null : null;
     const social = isSocialLead(lead, batch);
 
-    if (filter.source === 'social' && !social) continue;
-    if (filter.source === 'normal' && social) continue;
-
     const actionAt =
       q.statusApprovedAt || q.approvedAt || q.updatedAt || new Date();
     const actionAtIso =
@@ -218,7 +221,8 @@ export const loadApprovedQuotationSyntheticActions = async (
             sheetSourceId: lead.sheetSourceId,
             platform: lead.platform,
             campaignName: lead.campaignName,
-            externalId: lead.externalId
+            externalId: lead.externalId,
+            leadSource: lead.leadSource
           }
         : null
     });
@@ -265,7 +269,9 @@ export const loadApprovedQuotationSyntheticActions = async (
     });
   }
 
-  return rows;
+  await applyDeepcallSourceToCallingRows(rows);
+  if (!filter.source) return rows;
+  return rows.filter((row) => callingRowMatchesSourceFilter(row, filter.source as CallingReportSourceFilter));
 };
 
 /** Drop synthetics already covered by a real calling-action (same mobile last-10 + day, or same lead). */

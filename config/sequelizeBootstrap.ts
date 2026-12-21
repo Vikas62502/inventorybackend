@@ -324,6 +324,31 @@ const ensureDeepcallV2StoreTables = async (): Promise<void> => {
   }
 };
 
+const ensureDeepcallAgentDealerTables = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS deepcall_agent_dealers (
+        agent_id INTEGER PRIMARY KEY,
+        dealer_id VARCHAR(50) NULL,
+        assigned_by VARCHAR(16) NOT NULL DEFAULT 'auto',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS deepcall_agent_call_stats (
+        range_key VARCHAR(64) PRIMARY KEY,
+        total_calls INTEGER NOT NULL DEFAULT 0,
+        connected_calls INTEGER NOT NULL DEFAULT 0,
+        by_agent JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure Deepcall agent dealer tables', { message });
+  }
+};
+
 /** Durable inbox for Meta Lead Ads webhook notifications. */
 const ensureMetaWebhookEventsTable = async (): Promise<void> => {
   try {
@@ -1509,6 +1534,15 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureMetaLeadFormAssignmentsTable();
     await ensureDeepcallCallReportsTable();
     await ensureDeepcallV2StoreTables();
+    await ensureDeepcallAgentDealerTables();
+    try {
+      const { backfillDeepcallCallsIntoCalling } = await import('../utils/deepcall/callingImport');
+      const imported = await backfillDeepcallCallsIntoCalling();
+      logger.info('DeepCall calls added to dealer calling data', imported);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn('Could not add DeepCall calls to dealer calling data', { message });
+    }
     await ensureCreatedCallingAssignmentRemap();
     await ensureOldSheetSourcesDisabled();
     await ensureApprovalOtpsTable();

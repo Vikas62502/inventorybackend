@@ -1,5 +1,8 @@
 import { randomUUID } from 'crypto';
 import DeepcallCallReport from '../../models/DeepcallCallReport';
+import { logWarn } from '../loggerHelper';
+import { importDeepcallReportIntoCalling } from './callingImport';
+import { resolveDeepcallReportAgent } from './reportAgent';
 
 const asString = (v: unknown): string | null => {
   if (typeof v === 'string') {
@@ -43,7 +46,10 @@ export async function persistDeepcallCallReport(
     campId: asInt(row.campId ?? row.camp_id),
     userId: asString(row.userId ?? row.user_id),
     cNumber: asString(row.cNumber ?? row.c_number),
-    masterAgent: asInt(row.masterAgent ?? row.master_agent),
+    masterAgent: await resolveDeepcallReportAgent({
+      masterAgent: asInt(row.masterAgent ?? row.master_agent),
+      payload: row
+    }),
     firstAttended: asString(row.firstAttended ?? row.first_attended),
     talkDuration: asInt(row.talkDuration ?? row.talk_duration),
     lastFirstDuration: asInt(row.lastFirstDuration ?? row.last_first_duration),
@@ -57,14 +63,28 @@ export async function persistDeepcallCallReport(
   const existing = await DeepcallCallReport.findOne({ where: { callId } });
   if (existing) {
     await existing.update(fields);
-    return { ok: true, callId, created: false };
+  } else {
+    await DeepcallCallReport.create({
+      id: randomUUID(),
+      callId,
+      ...fields,
+      receivedAt: new Date()
+    });
   }
 
-  await DeepcallCallReport.create({
-    id: randomUUID(),
-    callId,
-    ...fields,
-    receivedAt: new Date()
-  });
-  return { ok: true, callId, created: true };
+  try {
+    await importDeepcallReportIntoCalling({
+      callId,
+      cNumber: fields.cNumber,
+      masterAgent: fields.masterAgent,
+      payload: fields.payload
+    });
+  } catch (error) {
+    logWarn('DeepCall call was stored but not added to calling data', {
+      callId,
+      message: error instanceof Error ? error.message : String(error)
+    });
+  }
+
+  return { ok: true, callId, created: !existing };
 }

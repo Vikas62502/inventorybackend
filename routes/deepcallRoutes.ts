@@ -17,6 +17,7 @@ import {
   listSyncRuns,
   startSync
 } from '../controllers/deepcallStoreController';
+import { assignDeepcallAgent, getDeepcallAccount } from '../controllers/deepcallAccountController';
 
 const router: Router = express.Router();
 
@@ -104,6 +105,9 @@ router.use(authenticate);
  *       200:
  *         description: Employees + pagination
  */
+router.get('/account', authorizeDeepcall, getDeepcallAccount);
+router.put('/agents/:agentId/dealer', authorizeAdminOrHr, assignDeepcallAgent);
+
 router.get('/employees', authorizeDeepcall, listEmployees);
 router.post('/employees', authorizeDeepcall, listEmployees);
 
@@ -143,9 +147,10 @@ router.post('/employees/refresh', authorizeAdminOrHr, refreshEmployeeCache);
  *       - { in: query, name: page, schema: { type: integer, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 200 } }
  *       - { in: query, name: includePayload, description: Include the raw Deepcall JSON, schema: { type: boolean } }
+ *       - { in: query, name: followUp, description: Only reports whose matched calling lead has a follow-up, schema: { type: boolean } }
  *     responses:
  *       200:
- *         description: Reports + pagination
+ *         description: Reports with customerName, leadSource, nextFollowUpAt, followUpStage, and pagination
  */
 router.get('/reports', authorizeDeepcall, listReports);
 

@@ -15,11 +15,12 @@ export type MetaLeadSyncResult = {
   fetched: number;
   inserted: number;
   updated: number;
+  unchanged: number;
   failed: number;
 };
 
 export type MetaLeadAdStore = {
-  upsert(record: MappedMetaLead): Promise<'inserted' | 'updated'>;
+  upsert(record: MappedMetaLead): Promise<'inserted' | 'updated' | 'unchanged'>;
 };
 
 const META_LEAD_SYNC_LOCK_KEY = 87231001;
@@ -78,11 +79,40 @@ const valuesFromMapped = (record: MappedMetaLead) => ({
   rawResponse: record.rawResponse
 });
 
+const sameJson = (left: unknown, right: unknown): boolean =>
+  JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+
+const sameTime = (left: Date | string | null | undefined, right: Date | string | null | undefined): boolean => {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return new Date(left).getTime() === new Date(right).getTime();
+};
+
+const storedLeadUnchanged = (
+  row: MetaLeadAd,
+  values: ReturnType<typeof valuesFromMapped>
+): boolean =>
+  row.pageId === values.pageId &&
+  row.formId === values.formId &&
+  row.formName === values.formName &&
+  row.fullName === values.fullName &&
+  row.phoneNumber === values.phoneNumber &&
+  row.email === values.email &&
+  sameJson(row.fieldData, values.fieldData) &&
+  sameTime(row.createdTime, values.createdTime) &&
+  row.adId === values.adId &&
+  row.adName === values.adName &&
+  row.campaignId === values.campaignId &&
+  row.campaignName === values.campaignName &&
+  row.adsetId === values.adsetId;
+
 export const sequelizeMetaLeadAdStore: MetaLeadAdStore = {
   async upsert(record) {
     const existing = await MetaLeadAd.findOne({ where: { metaLeadId: record.metaLeadId } });
     if (existing) {
-      await existing.update(valuesFromMapped(record));
+      const values = valuesFromMapped(record);
+      if (storedLeadUnchanged(existing, values)) return 'unchanged';
+      await existing.update(values);
       return 'updated';
     }
     try {
@@ -96,7 +126,9 @@ export const sequelizeMetaLeadAdStore: MetaLeadAdStore = {
       if (!isUniqueConstraintError(error)) throw error;
       const raced = await MetaLeadAd.findOne({ where: { metaLeadId: record.metaLeadId } });
       if (!raced) throw error;
-      await raced.update(valuesFromMapped(record));
+      const values = valuesFromMapped(record);
+      if (storedLeadUnchanged(raced, values)) return 'unchanged';
+      await raced.update(values);
       return 'updated';
     }
   }
@@ -112,7 +144,7 @@ export const syncMetaLeadAds = async (options?: {
   graph?: MetaGraphRequestOptions;
   fetchForms?: typeof getLeadFormsWithLeads;
 }): Promise<MetaLeadSyncResult> => {
-  const result: MetaLeadSyncResult = { fetched: 0, inserted: 0, updated: 0, failed: 0 };
+  const result: MetaLeadSyncResult = { fetched: 0, inserted: 0, updated: 0, unchanged: 0, failed: 0 };
   const store = options?.store || sequelizeMetaLeadAdStore;
   const config = options?.graph?.config || getMetaLeadAdsConfig();
   const fetchForms = options?.fetchForms || getLeadFormsWithLeads;
@@ -152,6 +184,7 @@ export const syncMetaLeadAds = async (options?: {
           }
           const outcome = await store.upsert(mapped);
           if (outcome === 'inserted') result.inserted += 1;
+          else if (outcome === 'unchanged') result.unchanged += 1;
           else result.updated += 1;
         } catch {
           result.failed += 1;
@@ -174,6 +207,7 @@ export const syncMetaLeadAds = async (options?: {
     fetched: result.fetched,
     inserted: result.inserted,
     updated: result.updated,
+    unchanged: result.unchanged,
     failed: result.failed,
     formCount: forms.length
   });

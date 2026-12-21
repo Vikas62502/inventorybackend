@@ -17,7 +17,7 @@ export type ClaimedLeadgenEvent = {
 };
 
 export type LeadgenProcessingOutcome =
-  | { status: 'processed'; result: 'inserted' | 'updated' }
+  | { status: 'processed'; result: 'inserted' | 'updated' | 'unchanged' }
   | { status: 'retry'; reason: string }
   | { status: 'failed'; reason: string }
   | { status: 'ignored'; reason: string }
