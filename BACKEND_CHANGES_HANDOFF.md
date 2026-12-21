@@ -4145,6 +4145,7 @@ Stages: `dealer | visitor | installation | metering | final_confirmation`. Every
 - **Unlock all vs single row:** **SPA only** after the same verify — no extra BE route, no per-row OTP id. FE always sends the sentinel for both toolbar Unlock all and row/Manage single unlock; which rows clear is frontend state.
 - **Idle / Lock profit:** SPA-only (1 min idle or manual lock) — **no** backend lock route.
 - **₹0 vs above ₹0 (Dec 11 2026):** **SPA only.** ₹0 Cost of site / Profit is shown with no OTP; amounts **> ₹0** stay locked until the same `accounts_profit_unlock` verify on `ACCOUNTS-SITE-PROFIT`. Accounts list/detail keep returning numeric Cost of site and Profit, including `0` (never omit, null, or mask `0`). No lock flag and no new route.
+- **Dec 21 2026 §EC / §129:** the same OTP lock applies to a non-admin Accounts user with `showSiteProfit`. Auth stays admin or Accounts access.
 
 ---
 
@@ -4332,3 +4333,66 @@ Problem: OM PRAKASH SHARMA's call is stored under his name / another phone, not 
 - Queue order: in-progress, Social Media, normal Calling Data, then DeepCall.
 
 **Accept:** Harshita's queue returns her open DeepCall customers in `deepcallLeads`. A DeepCall follow-up stays on `scheduledLeads` with source DeepCall.
+
+---
+
+## 126. DeepCall call time, duration, and recording (**§DZ**) — Dec 21 2026
+
+**Status: implemented** — REQUIRED **§DZ** · `utils/deepcall/callDetails.ts` · `controllers/callingLeadController.ts` · `controllers/deepcallController.ts`
+
+- Dealer `deepcallLeads` and DeepCall `scheduledLeads` include `callAt`, `callTime`, `talkDuration`, `callDuration`, `recordings` (`{ url, nodeId }`), and `recordingUrl`.
+- `callAt` is the DeepCall `callTime` (IST) when present, otherwise `receivedAt`.
+- `callDuration` is talk seconds when talk time is greater than 0, otherwise last-first or call-flow duration.
+- Recording `url` is the HTTPS DeepCall direct-stream URL from the push report. If the latest call has no recording, the latest earlier recording for that mobile is returned.
+- `GET /api/deepcall/reports` also returns `callAt`, `callTime`, `callDuration`, and `recordings` as `{ url, nodeId }`.
+- Dealers still cannot call `GET /api/deepcall/reports`. Their Calling Data queue is limited to their own assigned DeepCall mobiles.
+- `GET /api/deepcall/account` returns `200` with `loggedIn: false` and `configured: false` when DeepCall login is not configured, so the admin DeepCall tab can still load stored reports.
+
+**Accept:** A dealer DeepCall card shows call time, duration, and a playable recording when DeepCall stored one. Admin DeepCall reports show the same call time, duration, and recording.
+
+---
+
+## 127. Accounts Which to access and profit checkbox (**§EA**) — Dec 21 2026
+
+**Frontend:** Users → Accounts scope and **Show profit and cost of site**.
+
+**Backend (implemented):**
+
+- `GET /api/account-management/quotations?status=approved` applies `accounts` scope. Everyone returns all approved dealers. Selected one returns only those `dealerId`s. Only there returns that office, or the viewer’s own rows when office is missing.
+- Accounts Excel export uses the same filter.
+- `moduleFieldPermissions.accounts.showSiteProfit` is saved and returned on login. User update validation keeps the flag.
+- List rows include `dealerId` and `officeLocation`.
+
+**Accept:** A Selected one user does not receive other dealers’ approved quotations. Everyone does. The profit checkbox persists. Lock behavior is **§129**.
+
+---
+
+## 128. Bank fees deduct from loan remaining, not cash (**§EB**) — Dec 21 2026
+
+**Backend (implemented):**
+
+- `loanRemaining` = max(0, loanAmount − bankFees − loan paid).
+- `cashRemaining` = max(0, cashAmount − cash paid). Bank fees are not subtracted from cash.
+- Admin quotation list and detail echo `loanRemaining` / `loan_remaining` and `cashRemaining` / `cash_remaining`.
+- Total remaining stays `max(0, subtotal − discountAmount − bankFees − paid)`.
+
+**Accept:** Cash+loan bank fees reduce the loan side only. Cash remaining is unchanged.
+
+---
+
+## 129. Accounts profit and cost locked like admin (**§EC**) — Dec 21 2026
+
+**Status: implemented** — REQUIRED **§EC** · FE **§123** · `server.ts` · `utils/otp/approvalOtp.ts`
+
+**Frontend:** A checked Accounts user sees Cost of site and Profit locked like admin. ₹0 stays visible. Non-zero amounts unlock with the existing profit OTP.
+
+**Backend (implemented):**
+
+- `POST /api/approval-otp/send` and `/verify` with `accounts_profit_unlock` allow admin or Accounts access. A non-admin Accounts login is allowed.
+- Accounts responses keep numeric Cost of site and the amounts used for Profit, including `0`. The API does not mask locked amounts.
+- Login and user GET echo `accounts.showSiteProfit`.
+- No new route. ₹0 visible and idle re-lock stay in the browser.
+
+**Accept:** A checked non-admin Accounts user can unlock with the same OTP as admin. ₹0 is returned as `0`.
+
+

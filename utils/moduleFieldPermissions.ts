@@ -30,6 +30,8 @@ export type ModulePermissionRule = {
   level: ModulePermissionLevel;
   scope: ModulePermissionScope;
   selectedUserIds: string[];
+  /** Accounts only — Cost of site and Profit are visible when true. */
+  showSiteProfit?: boolean;
 };
 
 export type ModuleFieldPermissions = Partial<Record<WorkflowModuleKey, ModulePermissionRule>>;
@@ -101,10 +103,16 @@ export const normalizeModulePermissionRule = (raw: unknown): ModulePermissionRul
     ? selectedRaw.map((id) => String(id || '').trim()).filter(Boolean)
     : [];
   const scope = normalizeScope(o.scope);
+  const showSiteProfit =
+    o.showSiteProfit === true ||
+    o.show_site_profit === true ||
+    o.showSiteProfit === 'true' ||
+    o.show_site_profit === 'true';
   return {
     level: normalizeLevel(o.level ?? o.access ?? o.permission),
     scope,
-    selectedUserIds: scope === 'selected_users' ? selectedUserIds : []
+    selectedUserIds: scope === 'selected_users' ? selectedUserIds : [],
+    ...(showSiteProfit ? { showSiteProfit: true } : {})
   };
 };
 
@@ -373,6 +381,32 @@ export const resolveWorkflowListScopeFilter = (
     }
   }
 
+  return { kind: 'everyone' };
+};
+
+/**
+ * Accounts approved-list scope. Everyone (or admin) sees every dealer.
+ * Selected one / Only there stay limited to that scope.
+ */
+export const resolveAccountsListScopeFilter = (
+  permissions: ModuleFieldPermissions | undefined,
+  ctx: Pick<ModulePermissionContext, 'userId' | 'officeLocation' | 'viewerIsAdmin'>
+): WorkflowListScopeFilter => {
+  if (ctx.viewerIsAdmin) return { kind: 'everyone' };
+  const rule = getModulePermissionRule(permissions, 'accounts');
+  if (rule.level === 'none') return { kind: 'none' };
+  const scope = normalizeScope(rule.scope);
+  if (scope === 'everyone') return { kind: 'everyone' };
+  if (scope === 'selected_users') {
+    if (!rule.selectedUserIds.length) return { kind: 'none' };
+    return { kind: 'dealerIds', dealerIds: rule.selectedUserIds };
+  }
+  if (scope === 'office_only') {
+    if (ctx.officeLocation) return { kind: 'office', officeLocation: ctx.officeLocation };
+    const selfId = String(ctx.userId || '').trim();
+    if (selfId) return { kind: 'self', dealerId: selfId };
+    return { kind: 'none' };
+  }
   return { kind: 'everyone' };
 };
 

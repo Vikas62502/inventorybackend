@@ -25,7 +25,18 @@ const dealerName = (dealer: Dealer | undefined): string | null => {
 /** GET /api/deepcall/account — panel login status, total calls, and each agent id assigned to a dealer. */
 export const getDeepcallAccount = async (req: Request, res: Response): Promise<void> => {
   if (!isDeepcallConfigured()) {
-    sendError(res, 503, 'DC_001', 'DeepCall login is not configured');
+    res.status(200).json({
+      success: true,
+      data: {
+        loggedIn: false,
+        configured: false,
+        userId: null,
+        totalCalls: 0,
+        connectedCalls: 0,
+        countsReady: false,
+        agents: []
+      }
+    });
     return;
   }
   const from = ymd(req.query.from);

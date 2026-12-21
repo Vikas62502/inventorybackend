@@ -5,6 +5,7 @@ import DeepcallCallReport from '../models/DeepcallCallReport';
 import CallingLead from '../models/CallingLead';
 import DealerLeadAssignment from '../models/DealerLeadAssignment';
 import { logError } from '../utils/loggerHelper';
+import { deepcallCallAtIso, deepcallCallDuration, deepcallRecordingsFromPayload } from '../utils/deepcall/callDetails';
 import { redactDeepcallSecrets } from '../utils/deepcall/v2Client';
 import {
   DeepcallApiError,
@@ -368,10 +369,17 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
         firstAttended: plain.firstAttended,
         talkDuration: plain.talkDuration,
         lastFirstDuration: plain.lastFirstDuration,
+        callDuration: deepcallCallDuration(
+          plain.talkDuration,
+          plain.lastFirstDuration,
+          Number.isFinite(Number(payload.callFlowDuration)) ? Math.max(0, Math.floor(Number(payload.callFlowDuration))) : null
+        ),
+        callTime: typeof payload.callTime === 'string' ? payload.callTime : null,
+        callAt: deepcallCallAtIso(payload.callTime, plain.receivedAt),
         ivrSTime: plain.ivrSTime,
         ivrETime: plain.ivrETime,
         exitCode: plain.exitCode,
-        recordings: Array.isArray(payload.recordings) ? payload.recordings : [],
+        recordings: deepcallRecordingsFromPayload(payload),
         receivedAt: plain.receivedAt,
         ...(includePayload ? { payload } : {})
       };

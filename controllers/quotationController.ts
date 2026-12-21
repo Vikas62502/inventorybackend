@@ -135,7 +135,12 @@ import {
 import { extractS3KeyOrStoredPath } from '../utils/s3Service';
 import { isOpsAccountManagerView, canAccessSection, hasAdminPanelAccess } from '../utils/userAccess';
 import { isInstallationTeamJwtRole } from '../utils/installationTeamRole';
-import { enforceWorkflowFieldWriteOrRespond } from '../utils/moduleFieldPermissions';
+import {
+  buildWorkflowPermissionContext,
+  enforceWorkflowFieldWriteOrRespond,
+  quotationOfficeLocationApiFields,
+  resolveAccountsListScopeFilter
+} from '../utils/moduleFieldPermissions';
 import { parseCityFilter, cityInFilterWhere } from '../utils/serviceCities';
 import {
   buildQuotationProductPdfPersistFields,
@@ -1763,6 +1768,53 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
     if (paymentStatus) {
       where.paymentStatus = paymentStatus;
     }
+
+    // Accounts list: Everyone sees every dealer. Selected one / Only there do not.
+    if (listAllApprovedAccounts || isAccountManager) {
+      const permCtx = await buildWorkflowPermissionContext(req);
+      const accountsScope = resolveAccountsListScopeFilter(permCtx.moduleFieldPermissions, permCtx);
+      if (accountsScope.kind === 'none') {
+        res.json({
+          success: true,
+          data: {
+            quotations: [],
+            pagination: {
+              page,
+              limit,
+              total: 0,
+              totalPages: 0,
+              hasNext: false,
+              hasPrev: false
+            }
+          }
+        });
+        return;
+      }
+      if (accountsScope.kind === 'dealerIds') {
+        where.dealerId = { [Op.in]: accountsScope.dealerIds };
+      } else if (accountsScope.kind === 'self') {
+        where.dealerId = accountsScope.dealerId;
+      } else if (accountsScope.kind === 'office') {
+        const selfId = String(permCtx.userId || '').trim();
+        where[Op.and] = [
+          ...(Array.isArray(where[Op.and]) ? where[Op.and] : []),
+          {
+            [Op.or]: [
+              { officeLocation: accountsScope.officeLocation },
+              ...(selfId
+                ? [
+                    {
+                      dealerId: selfId,
+                      [Op.or]: [{ officeLocation: null }, { officeLocation: '' }]
+                    }
+                  ]
+                : [])
+            ]
+          }
+        ];
+      }
+    }
+
     // §84 — Ad Source filter (social | normal | all)
     const adSourceRaw = String(
       req.query.adSource ?? req.query.ad_source ?? req.query.leadSource ?? req.query.lead_source ?? 'all'
@@ -1990,6 +2042,7 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
         id: q.id,
         dealerId: dealerIdOut,
         dealer_id: dealerIdOut,
+        ...quotationOfficeLocationApiFields(row),
         customerType: customerTypeValue,
         customer_type: customerTypeValue,
         dealer: dealer
@@ -2243,6 +2296,38 @@ export const downloadQuotationsExcel = async (req: Request, res: Response): Prom
     }
     if (paymentStatus) {
       where.paymentStatus = paymentStatus;
+    }
+
+    if (isAccountManager) {
+      const permCtx = await buildWorkflowPermissionContext(req);
+      const accountsScope = resolveAccountsListScopeFilter(permCtx.moduleFieldPermissions, permCtx);
+      if (accountsScope.kind === 'none') {
+        res.status(200).json({ success: true, data: { message: 'No data to export' } });
+        return;
+      }
+      if (accountsScope.kind === 'dealerIds') {
+        where.dealerId = { [Op.in]: accountsScope.dealerIds };
+      } else if (accountsScope.kind === 'self') {
+        where.dealerId = accountsScope.dealerId;
+      } else if (accountsScope.kind === 'office') {
+        const selfId = String(permCtx.userId || '').trim();
+        where[Op.and] = [
+          ...(Array.isArray(where[Op.and]) ? where[Op.and] : []),
+          {
+            [Op.or]: [
+              { officeLocation: accountsScope.officeLocation },
+              ...(selfId
+                ? [
+                    {
+                      dealerId: selfId,
+                      [Op.or]: [{ officeLocation: null }, { officeLocation: '' }]
+                    }
+                  ]
+                : [])
+            ]
+          }
+        ];
+      }
     }
 
     const include: any[] = [

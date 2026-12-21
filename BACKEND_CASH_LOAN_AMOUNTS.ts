@@ -144,9 +144,12 @@ export function sumPaidBySide(
 export function remainingBySide(args: {
   loanAmount?: number | null
   cashAmount?: number | null
+  bankFees?: number | null
   phases: Array<{ paidAmount?: number; paymentMode?: string | null }>
 }): { loanRemaining: number; cashRemaining: number } {
-  const loanCap = Math.max(0, Math.round(Number(args.loanAmount) || 0))
+  const fees = Math.max(0, Math.round(Number(args.bankFees) || 0))
+  // Bank fees reduce the loan / bank amount left. Cash is unchanged.
+  const loanCap = Math.max(0, Math.round(Number(args.loanAmount) || 0) - fees)
   const cashCap = Math.max(0, Math.round(Number(args.cashAmount) || 0))
   return {
     loanRemaining: Math.max(0, loanCap - sumPaidBySide(args.phases, "loan")),

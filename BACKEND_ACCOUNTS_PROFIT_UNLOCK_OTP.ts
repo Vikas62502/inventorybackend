@@ -10,6 +10,9 @@
  * UPDATE Dec 11 2026 — ₹0 is always visible (no OTP); amounts > ₹0 stay locked.
  *   SPA rule only. Accounts rows keep returning numeric Cost of site + Profit
  *   (including 0) — never omit, null, or mask 0. No lock flag and no new route.
+ * UPDATE Dec 21 2026 — §EC: a non-admin with Accounts access and
+ *   showSiteProfit uses this same OTP lock. Auth stays admin OR Accounts.
+ *   ₹0 still returns as 0. No new route.
  * Frontend (Accounts → Payments):
  *   Cost of site + Profit (table, Total Profit card, Manage modal) are blurred.
  *   Two SPA unlock modes (same OTP gate — no extra backend route):

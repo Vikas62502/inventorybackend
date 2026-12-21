@@ -904,6 +904,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
             ...serializeSideRemainingApiFields({
               loanAmount: effectiveLoanAmount,
               cashAmount: effectiveCashAmount,
+              bankFees: bankFeesAmt,
               phases
             }),
             ...adminQuotationStatusUpdatedAtFields({
@@ -2500,6 +2501,7 @@ export const getAdminQuotationById = async (req: Request, res: Response): Promis
         ...serializeSideRemainingApiFields({
           loanAmount: effectiveLoanAmount,
           cashAmount: effectiveCashAmount,
+          bankFees: bankFeesAmt,
           phases
         }),
         paymentStatus: paymentStatusOut || null,

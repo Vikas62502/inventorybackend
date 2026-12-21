@@ -16,17 +16,23 @@ const coerceModuleLevel = (val: unknown): unknown => {
   return val;
 };
 
-export const modulePermissionRuleSchema = z.object({
-  level: z.preprocess(coerceModuleLevel, z.enum(['none', 'read', 'write'])),
-  scope: modulePermissionScopeSchema,
-  selectedUserIds: z
-    .preprocess((v) => (v == null ? [] : v), z.array(z.string()))
-    .optional()
-    .default([]),
-  selected_user_ids: z.array(z.string()).optional().nullable(),
-  userIds: z.array(z.string()).optional().nullable(),
-  user_ids: z.array(z.string()).optional().nullable()
-});
+const showSiteProfitFlag = z.union([z.boolean(), z.enum(['true', 'false'])]).optional().nullable();
+
+export const modulePermissionRuleSchema = z
+  .object({
+    level: z.preprocess(coerceModuleLevel, z.enum(['none', 'read', 'write'])),
+    scope: modulePermissionScopeSchema,
+    selectedUserIds: z
+      .preprocess((v) => (v == null ? [] : v), z.array(z.string()))
+      .optional()
+      .default([]),
+    selected_user_ids: z.array(z.string()).optional().nullable(),
+    userIds: z.array(z.string()).optional().nullable(),
+    user_ids: z.array(z.string()).optional().nullable(),
+    showSiteProfit: showSiteProfitFlag,
+    show_site_profit: showSiteProfitFlag
+  })
+  .passthrough();
 
 export const moduleFieldPermissionsSchema = z
   .object({

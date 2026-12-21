@@ -3231,7 +3231,7 @@ POST returns the full http(s) `piUploadUrls`; lists/detail echo them; `replacePi
 
 **Status: implemented** — HANDOFF **§110** · `BACKEND_ACCOUNTS_PROFIT_UNLOCK_OTP.ts`
 
-Purpose `accounts_profit_unlock` on `/approval-otp/send` + `/verify` with sentinel `quotationId` `ACCOUNTS-SITE-PROFIT`; SMS to Kamlesh/Sunil/**Mohan Sir** (`mohan` `7737015235`, never HR `9251005610`; approve/file-login still use HR); 4-digit / 30 min; auth Accounts/admin. **Unlock all** and **single unlock** share that same OTP — which rows clear after verify is frontend-only (no per-row OTP id, no lock route). **Dec 11:** ₹0 Cost of site / Profit is shown in the browser with no OTP; amounts > ₹0 stay locked until the same verify. Accounts rows keep returning numeric Cost of site and Profit, including `0` (never omit, null, or mask `0`); no lock flag and no new route.
+Purpose `accounts_profit_unlock` on `/approval-otp/send` + `/verify` with sentinel `quotationId` `ACCOUNTS-SITE-PROFIT`; SMS to Kamlesh/Sunil/**Mohan Sir** (`mohan` `7737015235`, never HR `9251005610`; approve/file-login still use HR); 4-digit / 30 min; auth Accounts/admin. **Unlock all** and **single unlock** share that same OTP — which rows clear after verify is frontend-only (no per-row OTP id, no lock route). **Dec 11:** ₹0 Cost of site / Profit is shown in the browser with no OTP; amounts > ₹0 stay locked until the same verify. Accounts rows keep returning numeric Cost of site and Profit, including `0` (never omit, null, or mask `0`); no lock flag and no new route. **Dec 21 §EC:** the same OTP lock applies to a non-admin Accounts user with `showSiteProfit`.
 
 ## §DD — Accounts PI Upload tab (sent to installer / Outside only) — Dec 10 2026
 
@@ -3352,6 +3352,64 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 | **C** | A DeepCall follow-up stays in `scheduledLeads` with `leadSource: "deepcall"` |
 
 **Accept:** The dealer DeepCall tab is filled from `deepcallLeads`. DeepCall follow-ups stay on the follow-up list with source DeepCall.
+
+---
+
+## §DZ — DeepCall call time, duration, and recording — Dec 21 2026
+
+**Status: implemented** — HANDOFF **§126** · `utils/deepcall/callDetails.ts`
+
+| # | Deliverable |
+|---|-------------|
+| **A** | Dealer DeepCall leads include `callAt`, `callDuration`, `talkDuration`, `recordings`, and `recordingUrl` |
+| **B** | Admin `GET /api/deepcall/reports` includes `callAt`, `callDuration`, and recording URLs |
+| **C** | Recording URL is the HTTPS DeepCall direct-stream link from the stored push report |
+
+**Accept:** Dealer Calling Data and admin DeepCall both show call time, duration, and the recording when one was stored.
+
+---
+
+## §EA — Accounts Which to access + profit checkbox — Dec 21 2026
+
+**Status: implemented** — HANDOFF **§127** · `controllers/quotationController.ts` · `utils/moduleFieldPermissions.ts`
+
+| # | Deliverable |
+|---|-------------|
+| **A** | `GET /api/account-management/quotations` filters by `accounts` scope: everyone / selected_users / office_only |
+| **B** | Accounts Excel export uses the same scope |
+| **C** | `accounts.showSiteProfit` is stored and echoed on user save and login. Update validation keeps the flag |
+| **D** | List rows echo `dealerId` and `officeLocation` |
+
+**Accept:** Selected one does not return other dealers. Everyone returns every approved dealer. `showSiteProfit` survives reload. When the checkbox is on, profit lock follows **§EC**.
+
+---
+
+## §EB — Bank fees deduct from loan remaining, not cash — Dec 21 2026
+
+**Status: implemented** — `utils/cashLoanAmounts.ts` · `controllers/adminController.ts`
+
+| # | Deliverable |
+|---|-------------|
+| **A** | `loanRemaining` = max(0, loanAmount − bankFees − loan paid) |
+| **B** | `cashRemaining` = max(0, cashAmount − cash paid). Bank fees are not subtracted from cash |
+| **C** | Admin list and detail echo `loanRemaining` / `cashRemaining`. Total remaining stays `subtotal − discount − bankFees − paid` |
+
+**Accept:** Bank fees lower loan remaining. Cash remaining is unchanged by the fee.
+
+---
+
+## §EC — Accounts profit and cost locked like admin — Dec 21 2026
+
+**Status: implemented** — HANDOFF **§129** · `server.ts` · `utils/otp/approvalOtp.ts` · `utils/cashLoanAmounts.ts`
+
+| # | Deliverable |
+|---|-------------|
+| **A** | `accounts_profit_unlock` send/verify allow admin or **Accounts** access, including a non-admin Accounts login |
+| **B** | List, detail, and ledger keep numeric Cost of site and profit inputs, including `0`. No mask for a locked viewer |
+| **C** | Login and user GET echo `accounts.showSiteProfit` |
+| **D** | No new route. ₹0 visible, unlock scope, and idle re-lock stay in the browser |
+
+**Accept:** A non-admin with Accounts access can verify the profit OTP. ₹0 is returned as `0`. Non-zero amounts are returned as numbers.
 
 ---
 

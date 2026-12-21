@@ -52,6 +52,7 @@ import {
   dealerDeepcallTabFields,
   isDeepcallQueueLead
 } from '../utils/deepcall/callingQueueTab';
+import { attachDeepcallCallDetails } from '../utils/deepcall/callDetails';
 import {
   dedupeApprovedSyntheticsAgainstActions,
   loadApprovedQuotationSyntheticActions
@@ -4768,6 +4769,8 @@ const buildDealerQueueSnapshot = async (
   } else {
     logError('buildRecentActions failed (non-fatal)', recentResult.reason, { dealerId });
   }
+
+  await attachDeepcallCallDetails([...queue, ...scheduledLeads]);
 
   const { lead, currentLead, nextLead } = resolveDealerQueueHead(queue);
 
