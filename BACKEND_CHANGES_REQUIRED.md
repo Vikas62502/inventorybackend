@@ -3427,6 +3427,21 @@ Cost of site vendor = PI + file + GST + `others` + approved office site-addition
 
 ---
 
+## §EE — Calling Data load time — Dec 22 2026
+
+**Status: implemented** — HANDOFF **§131** · FE **§121** · `controllers/callingLeadController.ts`
+
+| # | Deliverable |
+|---|-------------|
+| **A** | `GET /api/dealers/me/calling-queue/next` and `/current` reuse one dealer snapshot for 1.5 seconds |
+| **B** | Queue, counts, follow-ups, and recent actions load together |
+| **C** | A dealer who already has an open Social Media lead skips the pool allocation transaction on that read |
+| **D** | Submit, claim, assign, and custom-lead create clear that dealer's cached snapshot |
+
+**Accept:** A repeat queue GET within 1.5 seconds returns the current lead from the shared snapshot. After Submit, the next GET returns the following lead.
+
+---
+
 ## File index (May–June 2026 handoff)
 
 | Doc / code | Topics |

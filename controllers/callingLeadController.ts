@@ -286,7 +286,13 @@ const ensureCallingPoolDealerExists = async (transaction?: any): Promise<void> =
  * Uses COALESCE(actionAt, updatedAt, assignedAt) older than CALLING_STUCK_RECLAIM_HOURS.
  * Never throws — allocation must survive reclaim failures.
  */
+let lastCallingReclaimAt = 0;
+const CALLING_RECLAIM_MIN_INTERVAL_MS = 30_000;
+
 const reclaimStuckCallingAssignments = async (transaction: any): Promise<number> => {
+  const now = Date.now();
+  if (now - lastCallingReclaimAt < CALLING_RECLAIM_MIN_INTERVAL_MS) return 0;
+  lastCallingReclaimAt = now;
   try {
     await ensureCallingPoolDealerExists(transaction);
 
@@ -341,6 +347,7 @@ const reclaimStuckCallingAssignments = async (transaction: any): Promise<number>
     const updated = Number((meta as any)?.rowCount ?? 0);
     return Number.isFinite(updated) ? updated : 0;
   } catch (error) {
+    lastCallingReclaimAt = 0;
     logError('Reclaim stuck calling assignments failed (non-fatal)', error);
     return 0;
   }
@@ -1954,24 +1961,31 @@ const resolveReportDateRange = (
 const buildLatestStatusMetaMap = async (dealerId: string, leadIds: string[]): Promise<Map<string, LeadStatusMeta>> => {
   if (!leadIds.length) return new Map();
 
-  const rows = await CallingActionHistory.findAll({
-    where: {
-      dealerId,
-      leadId: { [Op.in]: leadIds }
-    },
-    order: [['actionAt', 'DESC'], ['createdAt', 'DESC']]
-  });
+  const rows = (await sequelize.query(
+    `SELECT DISTINCT ON ("leadId")
+        "leadId", "statusCategory", "statusLabel", "statusReason", "isCustomReason", "callRemark"
+       FROM calling_action_history
+      WHERE "dealerId" = :dealerId
+        AND "leadId" IN (:leadIds)
+      ORDER BY "leadId", "actionAt" DESC, "createdAt" DESC`,
+    { replacements: { dealerId, leadIds }, type: QueryTypes.SELECT }
+  )) as Array<{
+    leadId: string;
+    statusCategory?: string | null;
+    statusLabel?: string | null;
+    statusReason?: string | null;
+    isCustomReason?: boolean | null;
+    callRemark?: string | null;
+  }>;
 
   const map = new Map<string, LeadStatusMeta>();
   for (const row of rows) {
-    if (!map.has(row.leadId)) {
-      map.set(row.leadId, {
-        statusCategory: row.statusCategory || inferStatusCategoryFromRemark(row.callRemark) || null,
-        statusLabel: row.statusLabel || null,
-        statusReason: row.statusReason || null,
-        isCustomReason: Boolean(row.isCustomReason)
-      });
-    }
+    map.set(String(row.leadId), {
+      statusCategory: row.statusCategory || inferStatusCategoryFromRemark(row.callRemark) || null,
+      statusLabel: row.statusLabel || null,
+      statusReason: row.statusReason || null,
+      isCustomReason: Boolean(row.isCustomReason)
+    });
   }
 
   return map;
@@ -3336,8 +3350,9 @@ const assignCallingLeadToDealerFromRequest = async (
     });
 
     scheduleSheetWriteBack(leadId);
+    invalidateDealerQueueSnapshots(dealerId);
 
-    const snapshot = await buildDealerQueueSnapshot(dealerId, 1000);
+    const snapshot = await buildDealerQueueSnapshot(dealerId, 200);
     applyNoCacheHeaders(res);
     res.json({
       success: true,
@@ -4069,39 +4084,45 @@ const findOpenAssignedLeadsForDealer = async (
 
 const mapAssignmentRowsToQueueLeads = async (dealerId: string, rows: any[]) => {
   const leadIds = rows.map((row: any) => String(row.leadId)).filter(Boolean);
-  let latestStatusMap = new Map<string, LeadStatusMeta>();
-  try {
-    latestStatusMap = await buildLatestStatusMetaMap(dealerId, leadIds);
-  } catch (error) {
-    logError('buildLatestStatusMetaMap failed (non-fatal)', error, { dealerId });
-  }
-
-  let uploadBatchById = new Map<string, any>();
-  try {
-    uploadBatchById = await loadUploadBatchMapByIds(
-      rows.map((row: any) => row.lead?.batchId).filter(Boolean)
-    );
-  } catch (error) {
-    logError('loadUploadBatchMapByIds failed (non-fatal)', error, { dealerId });
-  }
-
   const assigneeDealerIds = Array.from(
     new Set(rows.map((row: any) => String(row.dealerId)).filter((id) => isValidHrCallingAssigneeDealerId(id)))
   );
+  const [statusResult, batchResult, assigneeResult] = await Promise.allSettled([
+    buildLatestStatusMetaMap(dealerId, leadIds),
+    loadUploadBatchMapByIds(rows.map((row: any) => row.lead?.batchId).filter(Boolean)),
+    assigneeDealerIds.length
+      ? Dealer.findAll({
+          where: { id: { [Op.in]: assigneeDealerIds } },
+          attributes: ['id', 'firstName', 'lastName']
+        })
+      : Promise.resolve([])
+  ]);
+  let latestStatusMap = new Map<string, LeadStatusMeta>();
+  if (statusResult.status === 'fulfilled') {
+    latestStatusMap = statusResult.value;
+  } else {
+    logError('buildLatestStatusMetaMap failed (non-fatal)', statusResult.reason, { dealerId });
+  }
+
+  let uploadBatchById = new Map<string, any>();
+  if (batchResult.status === 'fulfilled') {
+    uploadBatchById = batchResult.value;
+  } else {
+    logError('loadUploadBatchMapByIds failed (non-fatal)', batchResult.reason, { dealerId });
+  }
+
   let assigneeNameById = new Map<string, string>();
   try {
-  const assigneeDealers = assigneeDealerIds.length
-    ? await Dealer.findAll({
-      where: { id: { [Op.in]: assigneeDealerIds } },
-      attributes: ['id', 'firstName', 'lastName']
-    })
-    : [];
+  const assigneeDealers = assigneeResult.status === 'fulfilled' ? assigneeResult.value : [];
+  if (assigneeResult.status === 'rejected') {
+    logError('assignee dealer name lookup failed (non-fatal)', assigneeResult.reason, { dealerId });
+  }
     assigneeNameById = new Map(
-    assigneeDealers.map((dealer) => [
-      dealer.id,
-      `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim()
-    ])
-  );
+      assigneeDealers.map((dealer) => [
+        dealer.id,
+        `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim()
+      ])
+    );
   } catch (error) {
     logError('assignee dealer name lookup failed (non-fatal)', error, { dealerId });
   }
@@ -4208,7 +4229,16 @@ const buildCallableQueue = async (
   // 2) Claim from pool when empty, or pull social ahead of raw when Start Call not done (§AT).
   if (allocate) {
     const hasInProgress = rows.some((row: any) => row?.status === 'in_progress');
-    const needsPromote = !rows.length || !hasInProgress;
+    const hasSocialAssigned = rows.some((row: any) =>
+      isSocialQueueLead({
+        leadSource: row?.lead?.leadSource,
+        sheetSourceId: row?.lead?.sheetSourceId,
+        platform: row?.lead?.platform,
+        sourceType: row?.lead?.sourceType
+      })
+    );
+    // Social is already the head, or a call is open. Skip the pool transaction on this read.
+    const needsPromote = !hasInProgress && !hasSocialAssigned;
     if (needsPromote) {
       try {
         await sequelize.transaction(async (transaction) => {
@@ -4341,10 +4371,10 @@ const buildScheduledLeads = async (dealerId: string) => {
     limit: 200
   });
   const leadIds = rows.map((row: any) => String(row.leadId)).filter(Boolean);
-  const latestStatusMap = await buildLatestStatusMetaMap(dealerId, leadIds);
-  const uploadBatchById = await loadUploadBatchMapByIds(
-    rows.map((row: any) => row.lead?.batchId).filter(Boolean)
-  );
+  const [latestStatusMap, uploadBatchById] = await Promise.all([
+    buildLatestStatusMetaMap(dealerId, leadIds),
+    loadUploadBatchMapByIds(rows.map((row: any) => row.lead?.batchId).filter(Boolean))
+  ]);
 
   return applyDeepcallSourceToCallingRows(
     dedupeScheduledLeadsByLeadId(
@@ -4730,9 +4760,59 @@ const resolveDealerQueueHead = (queue: any[]) => {
   return { lead: head, currentLead: head, nextLead: head };
 };
 
+const DEALER_QUEUE_SNAPSHOT_TTL_MS = 1500;
+const dealerQueueSnapshotCache = new Map<string, { at: number; value: any }>();
+const dealerQueueSnapshotInflight = new Map<string, Promise<any>>();
+const dealerQueueSnapshotEpoch = new Map<string, number>();
+
+const dealerQueueSnapshotKey = (
+  dealerId: string,
+  recentActionsLimit: number,
+  allocate: boolean,
+  excludeLeadId: string | null
+) => `${dealerId}|${recentActionsLimit}|${allocate ? 1 : 0}|${excludeLeadId || ''}`;
+
+const invalidateDealerQueueSnapshots = (dealerId: string) => {
+  dealerQueueSnapshotEpoch.set(dealerId, (dealerQueueSnapshotEpoch.get(dealerId) || 0) + 1);
+  const prefix = `${dealerId}|`;
+  for (const key of dealerQueueSnapshotCache.keys()) {
+    if (key.startsWith(prefix)) dealerQueueSnapshotCache.delete(key);
+  }
+  for (const key of dealerQueueSnapshotInflight.keys()) {
+    if (key.startsWith(prefix)) dealerQueueSnapshotInflight.delete(key);
+  }
+};
+
 const buildDealerQueueSnapshot = async (
   dealerId: string,
-  recentActionsLimit = 1000,
+  recentActionsLimit = 200,
+  options?: { allocate?: boolean; excludeLeadId?: string | null }
+) => {
+  const allocate = options?.allocate !== false;
+  const excludeLeadId = options?.excludeLeadId ? String(options.excludeLeadId) : null;
+  const key = dealerQueueSnapshotKey(dealerId, recentActionsLimit, allocate, excludeLeadId);
+  const cached = dealerQueueSnapshotCache.get(key);
+  if (cached && Date.now() - cached.at < DEALER_QUEUE_SNAPSHOT_TTL_MS) return cached.value;
+  const pending = dealerQueueSnapshotInflight.get(key);
+  if (pending) return pending;
+  const epoch = dealerQueueSnapshotEpoch.get(dealerId) || 0;
+  const work = buildDealerQueueSnapshotFresh(dealerId, recentActionsLimit, { allocate, excludeLeadId })
+    .then((value) => {
+      if ((dealerQueueSnapshotEpoch.get(dealerId) || 0) === epoch) {
+        dealerQueueSnapshotCache.set(key, { at: Date.now(), value });
+      }
+      return value;
+    })
+    .finally(() => {
+      dealerQueueSnapshotInflight.delete(key);
+    });
+  dealerQueueSnapshotInflight.set(key, work);
+  return work;
+};
+
+const buildDealerQueueSnapshotFresh = async (
+  dealerId: string,
+  recentActionsLimit = 200,
   options?: { allocate?: boolean; excludeLeadId?: string | null }
 ) => {
   const allocate = options?.allocate !== false;
@@ -5125,6 +5205,7 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
       };
     });
 
+    invalidateDealerQueueSnapshots(dealerId);
     const lead = leadPayload || {};
     const data = { lead, currentLead: lead };
     res.status(200).json({
@@ -5267,7 +5348,7 @@ export const getDealerCallingQueueCurrent = async (req: Request, res: Response):
     const recentActionsLimit =
       Number.isFinite(requestedLimit) && requestedLimit > 0
         ? Math.min(5000, Math.floor(requestedLimit))
-        : 1000;
+        : 200;
 
     const debug = String(req.query.debug || '').toLowerCase() === 'true';
     // Prefer already-assigned leads; allocate from pool only if dealer has none.
@@ -5323,7 +5404,7 @@ export const getDealerCallingQueueNext = async (req: Request, res: Response): Pr
     const recentActionsLimit =
       Number.isFinite(requestedLimit) && requestedLimit > 0
         ? Math.min(5000, Math.floor(requestedLimit))
-        : 1000;
+        : 200;
 
     const debug = String(req.query.debug || '').toLowerCase() === 'true';
     const snapshot = await buildDealerQueueSnapshot(dealerId, recentActionsLimit, {
@@ -5372,6 +5453,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
       return;
     }
 
+    invalidateDealerQueueSnapshots(dealerId);
     const { leadId } = req.params;
     const requestBody = req.body as Record<string, unknown>;
     let {
@@ -5934,7 +6016,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
       });
     } else {
       // §89 / §CT — transaction committed (lead closed); pick a DIFFERENT open lead.
-      const snapshot = await buildDealerQueueSnapshot(dealerId, 1000, {
+      const snapshot = await buildDealerQueueSnapshot(dealerId, 200, {
         allocate: true,
         excludeLeadId: leadId
       });

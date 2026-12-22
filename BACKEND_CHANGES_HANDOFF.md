@@ -4408,4 +4408,16 @@ Problem: OM PRAKASH SHARMA's call is stored under his name / another phone, not 
 
 **Accept:** A connected call with a DeepCall recording shows a player on admin DeepCall and dealer Calling Data, and the player loads through the app stream. Missing recordings stay marked when DeepCall login is not configured or DeepCall has no file for that call.
 
+---
 
+## 131. Calling Data load time (**§EE**) — Dec 22 2026
+
+**Status: implemented** — REQUIRED **§EE** · FE **§121** · `controllers/callingLeadController.ts`
+
+- `/calling-queue/next` and `/current` reuse one dealer snapshot for 1.5 seconds.
+- Queue, counts, follow-ups, and recent actions load together.
+- A dealer who already has an open Social Media lead skips the pool allocation transaction on that read.
+- Submit, claim, assign, and custom-lead create clear that dealer's cached snapshot.
+- Default queue recent actions: 200. Full history remains on calling-actions.
+
+**Accept:** A repeat queue GET within 1.5 seconds returns the current lead from the shared snapshot.
