@@ -205,6 +205,10 @@ const ensureDeepcallCallReportsTable = async (): Promise<void> => {
         ON deepcall_call_reports (c_number);
     `);
     await sequelize.query(`
+      CREATE INDEX IF NOT EXISTS idx_deepcall_call_reports_c_number_last10
+        ON deepcall_call_reports ((right(regexp_replace(COALESCE(c_number, ''), '[^0-9]', '', 'g'), 10)));
+    `);
+    await sequelize.query(`
       CREATE INDEX IF NOT EXISTS idx_deepcall_call_reports_received_at
         ON deepcall_call_reports (received_at);
     `);

@@ -7,7 +7,7 @@ import DealerLeadAssignment from '../models/DealerLeadAssignment';
 import { logError } from '../utils/loggerHelper';
 import { hasCallingReportsAccess } from '../utils/userAccess';
 import { deepcallCallAtIso, deepcallCallDuration } from '../utils/deepcall/callDetails';
-import { fillMissingDeepcallRecordings, recordingsFromDeepcallPayload } from '../utils/deepcall/recordingLookup';
+import { recordingsFromDeepcallPayload } from '../utils/deepcall/recordingLookup';
 import { redactDeepcallSecrets } from '../utils/deepcall/v2Client';
 import {
   DeepcallApiError,
@@ -318,17 +318,11 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
         });
         return;
       }
+      const { DEEPCALL_LAST_TEN_SQL } = await import('../utils/deepcall/mobileMatch');
       where = {
         [Op.and]: [
           built.where,
-          sequelize.where(
-            sequelize.fn(
-              'right',
-              sequelize.fn('regexp_replace', sequelize.col('c_number'), '[^0-9]', '', 'g'),
-              10
-            ),
-            { [Op.in]: lasts }
-          )
+          sequelize.where(sequelize.literal(DEEPCALL_LAST_TEN_SQL), { [Op.in]: lasts })
         ]
       };
     }
@@ -390,8 +384,6 @@ export const listReports = async (req: Request, res: Response): Promise<void> =>
         ...(includePayload ? { payload } : {})
       };
     });
-
-    await fillMissingDeepcallRecordings(data);
 
     res.status(200).json({
       success: true,

@@ -1,5 +1,4 @@
-import { QueryTypes } from 'sequelize';
-import sequelize from '../../config/database';
+import { loadDeepcallReportsForLasts } from './mobileMatch';
 
 export type DeepcallRecording = {
   url: string;
@@ -124,7 +123,8 @@ const applyDetails = (row: Record<string, any>, details: DeepcallCallDetails) =>
 };
 
 /**
- * Attach the latest DeepCall call time, duration, and recording to this dealer's DeepCall leads.
+ * Attach the latest DeepCall call time, duration, and stored recording to DeepCall leads.
+ * Live DeepCall recording lookup stays on playback so the calling queue can return immediately.
  * Recording comes from the latest report that includes one when the newest report has none.
  */
 export const attachDeepcallCallDetails = async <T extends Record<string, any>>(rows: T[]): Promise<T[]> => {
@@ -134,21 +134,7 @@ export const attachDeepcallCallDetails = async <T extends Record<string, any>>(r
   if (!lasts.length) return rows;
 
   try {
-    const reports = (await sequelize.query(
-      `SELECT call_id, right(regexp_replace(COALESCE(c_number, ''), '[^0-9]', '', 'g'), 10) AS last,
-              talk_duration, last_first_duration, received_at, payload
-       FROM deepcall_call_reports
-       WHERE right(regexp_replace(COALESCE(c_number, ''), '[^0-9]', '', 'g'), 10) IN (:lasts)
-       ORDER BY received_at DESC`,
-      { replacements: { lasts }, type: QueryTypes.SELECT }
-    )) as Array<{
-      call_id?: string;
-      last?: string;
-      talk_duration?: number | null;
-      last_first_duration?: number | null;
-      received_at?: Date | string | null;
-      payload?: Record<string, unknown> | null;
-    }>;
+    const reports = await loadDeepcallReportsForLasts(lasts);
 
     const latest = new Map<string, DeepcallCallDetails & { callId: string | null }>();
     const recording = new Map<string, DeepcallRecording[]>();
@@ -165,15 +151,11 @@ export const attachDeepcallCallDetails = async <T extends Record<string, any>>(r
       }
     }
 
-    const { lookupDeepcallRecordings } = await import('./recordingLookup');
     for (const row of targets) {
       const details = latest.get(rowMobile(row));
       if (!details) continue;
-      let recordings = details.recordings.length ? details.recordings : recording.get(rowMobile(row)) || [];
-      let callId = details.recordings.length ? details.callId : recordingCall.get(rowMobile(row)) || details.callId;
-      if (!recordings.length && callId && (details.callDuration || 0) > 0) {
-        recordings = await lookupDeepcallRecordings(callId);
-      }
+      const recordings = details.recordings.length ? details.recordings : recording.get(rowMobile(row)) || [];
+      const callId = details.recordings.length ? details.callId : recordingCall.get(rowMobile(row)) || details.callId;
       applyDetails(row, {
         ...details,
         recordings,
