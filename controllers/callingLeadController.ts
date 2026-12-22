@@ -4354,6 +4354,23 @@ const dedupeScheduledLeadsByLeadId = (rows: any[]) => {
   return Array.from(byLeadId.values());
 };
 
+const buildLatestActionMap = async (dealerId: string, leadIds: string[]): Promise<Map<string, string>> => {
+  if (!leadIds.length) return new Map();
+  const rows = (await sequelize.query(
+    `SELECT DISTINCT ON ("leadId") "leadId", action
+       FROM calling_action_history
+      WHERE "dealerId" = :dealerId
+        AND "leadId" IN (:leadIds)
+      ORDER BY "leadId", "actionAt" DESC, "createdAt" DESC`,
+    { replacements: { dealerId, leadIds }, type: QueryTypes.SELECT }
+  )) as Array<{ leadId: string; action?: string | null }>;
+  const map = new Map<string, string>();
+  for (const row of rows) {
+    map.set(String(row.leadId), String(row.action || '').trim().toLowerCase());
+  }
+  return map;
+};
+
 const buildScheduledLeads = async (dealerId: string) => {
   const rows = await DealerLeadAssignment.findAll({
     where: {
@@ -4371,15 +4388,21 @@ const buildScheduledLeads = async (dealerId: string) => {
     limit: 200
   });
   const leadIds = rows.map((row: any) => String(row.leadId)).filter(Boolean);
-  const [latestStatusMap, uploadBatchById] = await Promise.all([
+  const [latestStatusMap, latestActionMap, uploadBatchById] = await Promise.all([
     buildLatestStatusMetaMap(dealerId, leadIds),
+    buildLatestActionMap(dealerId, leadIds),
     loadUploadBatchMapByIds(rows.map((row: any) => row.lead?.batchId).filter(Boolean))
   ]);
 
   return applyDeepcallSourceToCallingRows(
     dedupeScheduledLeadsByLeadId(
       rows.map((row: any) => mapAssignmentToScheduledLead(row, latestStatusMap, uploadBatchById))
-    ).filter(isScheduledTabLead)
+    ).filter((lead) => {
+      const latestAction = latestActionMap.get(String(lead.leadId || lead.id || ''));
+      // Latest saved action wins. A finished call leaves Follow-up even if an older follow-up remains.
+      if (latestAction && !isDecisionPendingAction(latestAction)) return false;
+      return isScheduledTabLead({ ...lead, action: latestAction || lead.action });
+    })
   );
 };
 
@@ -4395,20 +4418,23 @@ const countScheduledTabLeads = async (dealerId: string): Promise<number> => {
     },
     attributes: ['leadId', 'action', 'callRemark']
   });
-  const latestStatusMap = await buildLatestStatusMetaMap(
-    dealerId,
-    rows.map((row: any) => String(row.leadId)).filter(Boolean)
-  );
+  const leadIds = rows.map((row: any) => String(row.leadId)).filter(Boolean);
+  const [latestStatusMap, latestActionMap] = await Promise.all([
+    buildLatestStatusMetaMap(dealerId, leadIds),
+    buildLatestActionMap(dealerId, leadIds)
+  ]);
   const seen = new Set<string>();
   let count = 0;
   for (const row of rows as any[]) {
     const leadId = String(row.leadId);
     if (seen.has(leadId)) continue;
     seen.add(leadId);
+    const latestAction = latestActionMap.get(leadId);
+    if (latestAction && !isDecisionPendingAction(latestAction)) continue;
     const parsed = parseTaggedCallRemark(row.callRemark);
     const meta = latestStatusMap.get(leadId);
     const lead = {
-      action: row.action || 'rescheduled',
+      action: latestAction || row.action || 'rescheduled',
       statusCategory: meta?.statusCategory || normalizeStatusCategory(parsed.statusCategory) || null,
       statusText: meta?.statusLabel || parsed.status || null
     };
@@ -4769,8 +4795,9 @@ const dealerQueueSnapshotKey = (
   dealerId: string,
   recentActionsLimit: number,
   allocate: boolean,
-  excludeLeadId: string | null
-) => `${dealerId}|${recentActionsLimit}|${allocate ? 1 : 0}|${excludeLeadId || ''}`;
+  excludeLeadId: string | null,
+  light = false
+) => `${dealerId}|${recentActionsLimit}|${allocate ? 1 : 0}|${excludeLeadId || ''}|${light ? 1 : 0}`;
 
 const invalidateDealerQueueSnapshots = (dealerId: string) => {
   dealerQueueSnapshotEpoch.set(dealerId, (dealerQueueSnapshotEpoch.get(dealerId) || 0) + 1);
@@ -4786,17 +4813,18 @@ const invalidateDealerQueueSnapshots = (dealerId: string) => {
 const buildDealerQueueSnapshot = async (
   dealerId: string,
   recentActionsLimit = 200,
-  options?: { allocate?: boolean; excludeLeadId?: string | null }
+  options?: { allocate?: boolean; excludeLeadId?: string | null; light?: boolean }
 ) => {
   const allocate = options?.allocate !== false;
   const excludeLeadId = options?.excludeLeadId ? String(options.excludeLeadId) : null;
-  const key = dealerQueueSnapshotKey(dealerId, recentActionsLimit, allocate, excludeLeadId);
+  const light = options?.light === true;
+  const key = dealerQueueSnapshotKey(dealerId, recentActionsLimit, allocate, excludeLeadId, light);
   const cached = dealerQueueSnapshotCache.get(key);
   if (cached && Date.now() - cached.at < DEALER_QUEUE_SNAPSHOT_TTL_MS) return cached.value;
   const pending = dealerQueueSnapshotInflight.get(key);
   if (pending) return pending;
   const epoch = dealerQueueSnapshotEpoch.get(dealerId) || 0;
-  const work = buildDealerQueueSnapshotFresh(dealerId, recentActionsLimit, { allocate, excludeLeadId })
+  const work = buildDealerQueueSnapshotFresh(dealerId, recentActionsLimit, { allocate, excludeLeadId, light })
     .then((value) => {
       if ((dealerQueueSnapshotEpoch.get(dealerId) || 0) === epoch) {
         dealerQueueSnapshotCache.set(key, { at: Date.now(), value });
@@ -4813,10 +4841,11 @@ const buildDealerQueueSnapshot = async (
 const buildDealerQueueSnapshotFresh = async (
   dealerId: string,
   recentActionsLimit = 200,
-  options?: { allocate?: boolean; excludeLeadId?: string | null }
+  options?: { allocate?: boolean; excludeLeadId?: string | null; light?: boolean }
 ) => {
   const allocate = options?.allocate !== false;
   const excludeLeadId = options?.excludeLeadId ? String(options.excludeLeadId) : null;
+  const light = options?.light === true;
   const emptyCounts = { pendingCount: 0, queuedCount: 0, scheduledCount: 0, completedCount: 0 };
 
   let queue: any[] = [];
@@ -4852,7 +4881,7 @@ const buildDealerQueueSnapshotFresh = async (
     logError('buildRecentActions failed (non-fatal)', recentResult.reason, { dealerId });
   }
 
-  await attachDeepcallCallDetails([...queue, ...scheduledLeads]);
+  if (!light) await attachDeepcallCallDetails([...queue, ...scheduledLeads]);
 
   const { lead, currentLead, nextLead } = resolveDealerQueueHead(queue);
 
@@ -5258,12 +5287,25 @@ export const getDealerCallingNotifications = async (req: Request, res: Response)
       return;
     }
 
-    const snapshot = await buildDealerQueueSnapshot(dealerId, 1, { allocate: false });
-    const newLeads = (Array.isArray(snapshot.pendingLeads) ? snapshot.pendingLeads : []).map((row: any) => ({
-      ...row,
-      ...callingAlertFields(row, { followUp: false })
-    }));
-    const followUps = (Array.isArray(snapshot.scheduledLeads) ? snapshot.scheduledLeads : []).map((row: any) => ({
+    const [assignedRows, scheduledLeads] = await Promise.all([
+      findOpenAssignedLeadsForDealer(dealerId, 100, null),
+      buildScheduledLeads(dealerId)
+    ]);
+    const queue = await mapAssignmentRowsToQueueLeads(dealerId, assignedRows as any[]);
+    await applyDeepcallSourceToCallingRows(queue);
+    const newLeads = queue
+      .filter((row: any) => {
+        const status = String(row?.status || '').trim().toLowerCase();
+        const action = String(row?.action || '').trim().toLowerCase();
+        if (status === 'rescheduled' || action === 'follow_up' || action === 'rescheduled') return false;
+        if (row?.nextFollowUpAt) return false;
+        return true;
+      })
+      .map((row: any) => ({
+        ...row,
+        ...callingAlertFields(row, { followUp: false })
+      }));
+    const followUps = (Array.isArray(scheduledLeads) ? scheduledLeads : []).map((row: any) => ({
       ...row,
       ...callingAlertFields(row, { followUp: true })
     }));
@@ -5289,8 +5331,8 @@ export const getDealerCallingNotifications = async (req: Request, res: Response)
       ...dealerDeepcallTabFields(newLeads),
       scheduledLeads: followUps,
       upcomingFollowUps: followUps,
-      lead: snapshot.lead,
-      currentLead: snapshot.currentLead
+      lead: newLeads[0] || null,
+      currentLead: newLeads[0] || null
     };
     res.status(200).json({
       success: true,
@@ -5832,6 +5874,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
                 actionAt: effectiveActionAt
               }
             : {
+                status: 'completed',
                 action: historyAction,
                 callRemark: effectiveCallRemarkForOutcome,
                 nextFollowUpAt: null,
@@ -5957,6 +6000,7 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
             status: 'completed',
             action,
             callRemark: effectiveCallRemarkForOutcome,
+            nextFollowUpAt: null,
             actionAt: effectiveActionAt
           },
           { transaction }
@@ -6016,23 +6060,33 @@ export const updateDealerCallingQueueAction = async (req: Request, res: Response
       });
     } else {
       // §89 / §CT — transaction committed (lead closed); pick a DIFFERENT open lead.
-      const snapshot = await buildDealerQueueSnapshot(dealerId, 200, {
+      const snapshot = await buildDealerQueueSnapshot(dealerId, 40, {
         allocate: true,
-        excludeLeadId: leadId
+        excludeLeadId: leadId,
+        light: true
       });
       const otherLead =
         [snapshot.currentLead, snapshot.nextLead, snapshot.lead, ...(snapshot.queue || [])].find(
           (row: any) => row && String(row.id ?? row.leadId) !== String(leadId)
         ) || null;
+      const keepOnFollowUp = action === 'rescheduled';
+      const scheduledLeads = (Array.isArray(snapshot.scheduledLeads) ? snapshot.scheduledLeads : []).filter(
+        (row: any) => keepOnFollowUp || String(row?.id ?? row?.leadId) !== String(leadId)
+      );
       res.json({
         success: true,
         lead: submittedLead,
         nextLead: otherLead,
         currentLead: otherLead,
         counts: snapshot.counts,
+        scheduledLeads,
+        upcomingFollowUps: scheduledLeads,
         data: {
           ...updatedData,
           ...snapshot,
+          scheduledLeads,
+          upcomingFollowUps: scheduledLeads,
+          rescheduledLeads: scheduledLeads,
           lead: submittedLead,
           nextLead: otherLead,
           currentLead: otherLead,
