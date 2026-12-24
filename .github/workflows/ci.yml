@@ -7,7 +7,7 @@ on:
     branches: [ main, develop ]
 
 env:
-  NODE_VERSION: '18'
+  NODE_VERSION: '20'
   IMAGE_NAME: vikasyadav30/cbplsolarinventory
   NODE_OPTIONS: '--max-old-space-size=8192'
 
