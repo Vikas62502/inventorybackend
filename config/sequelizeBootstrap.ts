@@ -1470,9 +1470,55 @@ const ensureCallingLeadDemapsTable = async (): Promise<void> => {
     await sequelize.query(
       'CREATE INDEX IF NOT EXISTS calling_lead_demaps_open_mobile_idx ON calling_lead_demaps (mobile_normalized) WHERE resumed_at IS NULL;'
     );
+    await sequelize.query(
+      'ALTER TABLE calling_lead_demaps ADD COLUMN IF NOT EXISTS batch_id VARCHAR(50) NULL;'
+    );
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS calling_lead_demaps_batch_idx ON calling_lead_demaps (batch_id);'
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure calling_lead_demaps table', { message });
+  }
+};
+
+/** Date-range Demap list stays responsive when the selected range covers many calling leads. */
+const ensureDemapListIndexes = async (): Promise<void> => {
+  try {
+    await sequelize.query('CREATE INDEX IF NOT EXISTS calling_leads_created_at_idx ON calling_leads ("createdAt");');
+    await sequelize.query('CREATE INDEX IF NOT EXISTS calling_action_history_lead_action_idx ON calling_action_history ("leadId", "actionAt" DESC);');
+    await sequelize.query('CREATE INDEX IF NOT EXISTS calling_action_history_action_at_idx ON calling_action_history ("actionAt");');
+    await sequelize.query('CREATE INDEX IF NOT EXISTS quotations_calling_lead_id_idx ON quotations (calling_lead_id);');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure demap list indexes', { message });
+  }
+};
+
+/** One row per Demap action, including CSV uploads reviewed in the Demap modal. */
+const ensureCallingLeadDemapHistoryTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS calling_lead_demap_batches (
+        id VARCHAR(50) PRIMARY KEY,
+        source VARCHAR(20) NOT NULL DEFAULT 'list',
+        file_name VARCHAR(255) NULL,
+        from_date VARCHAR(10) NULL,
+        to_date VARCHAR(10) NULL,
+        requested_count INTEGER NOT NULL DEFAULT 0,
+        demapped_count INTEGER NOT NULL DEFAULT 0,
+        demapped_by VARCHAR(50) NULL,
+        demapped_by_name VARCHAR(120) NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS calling_lead_demap_batches_created_idx ON calling_lead_demap_batches (created_at DESC);'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure calling_lead_demap_batches table', { message });
   }
 };
 
@@ -1613,6 +1659,8 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureVisitOptionalQuotationColumns();
     await ensureUserNotificationsTable();
     await ensureCallingLeadDemapsTable();
+    await ensureCallingLeadDemapHistoryTable();
+    await ensureDemapListIndexes();
     logger.info('PostgreSQL database connected successfully');
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

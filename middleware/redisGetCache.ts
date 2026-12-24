@@ -1,5 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
-import { hasListCacheActor, rememberListResponse, sendCachedList } from '../utils/redisListCache';
+import {
+  beginListCacheFlight,
+  hasListCacheActor,
+  listCacheFlightKey,
+  rememberListResponse,
+  sendCachedList,
+  waitForListCacheFlight
+} from '../utils/redisListCache';
 
 const SKIP_PATH =
   /download|export|zip|stream|pdf|excel|recording|upload|webhook|calling-queue\/next|lead-queue\/next/i;
@@ -16,6 +23,16 @@ export async function redisGetCache(req: Request, res: Response, next: NextFunct
   }
   const scope = path.split('?')[0] || 'get';
   if (await sendCachedList(req, res, scope)) return;
-  rememberListResponse(req, res, scope);
+
+  const flightKey = await listCacheFlightKey(req, scope);
+  const flight = beginListCacheFlight(flightKey);
+  if (flight.wait) {
+    await waitForListCacheFlight(flight.wait);
+    if (await sendCachedList(req, res, scope)) return;
+  }
+
+  const release = flight.wait ? () => undefined : flight.release;
+  rememberListResponse(req, res, scope, release);
+  res.on('finish', release);
   next();
 }

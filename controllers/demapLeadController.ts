@@ -3,14 +3,27 @@ import { logError } from '../utils/loggerHelper';
 import {
   DemapNotEligibleError,
   demapLeads,
+  listDemapHistory,
   listDemapLeadsCached,
   listOpenDemappedMobiles,
   parseDemapDateRange,
   readDemapRequest
 } from '../utils/demapLeads';
 
-const actorId = (req: Request): string =>
-  String((req as Request & { user?: { id?: string } }).user?.id || 'unknown');
+type DemapActor = { id?: string; name?: string; username?: string; email?: string; firstName?: string; lastName?: string };
+
+const actorOf = (req: Request): DemapActor =>
+  ((req as Request & { user?: DemapActor; dealer?: DemapActor }).user ||
+    (req as Request & { dealer?: DemapActor }).dealer ||
+    {}) as DemapActor;
+
+const actorId = (req: Request): string => String(actorOf(req).id || 'unknown').slice(0, 50);
+
+const actorName = (req: Request): string => {
+  const actor = actorOf(req);
+  const full = [actor.firstName, actor.lastName].filter(Boolean).join(' ').trim();
+  return String(actor.name || full || actor.username || actor.email || actor.id || 'unknown').slice(0, 120);
+};
 
 export const getDemapLeads = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -50,7 +63,7 @@ export const getDemapLeads = async (req: Request, res: Response): Promise<void> 
 export const postDemapLeads = async (req: Request, res: Response): Promise<void> => {
   try {
     const body = (req.body || {}) as Record<string, unknown>;
-    const request = readDemapRequest(body, actorId(req));
+    const request = readDemapRequest(body, actorId(req), actorName(req));
     if (!request.range && !request.leadIds.length && !request.mobiles.length) {
       res.status(400).json({
         success: false,
@@ -90,6 +103,19 @@ export const postDemapLeads = async (req: Request, res: Response): Promise<void>
     res.status(500).json({
       success: false,
       error: { code: 'SYS_001', message: error instanceof Error ? error.message : 'Failed to demap leads' }
+    });
+  }
+};
+
+export const getDemapHistory = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const rows = await listDemapHistory(Number(req.query.limit) || 50);
+    res.json({ success: true, rows, data: { rows } });
+  } catch (error) {
+    logError('List demap history error', error, { userId: actorId(req) });
+    res.status(500).json({
+      success: false,
+      error: { code: 'SYS_001', message: error instanceof Error ? error.message : 'Failed to list demap history' }
     });
   }
 };

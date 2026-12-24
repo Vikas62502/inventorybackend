@@ -75,7 +75,7 @@ import metaWebhookRoutes from './routes/metaWebhookRoutes';
 import metaLeadAdsRoutes from './routes/metaLeadAdsRoutes';
 import deepcallWebhookRoutes from './routes/deepcallWebhookRoutes';
 import { startDeepcallSyncScheduler } from './utils/deepcall/sync';
-import { bumpListCacheVersion, isListCacheMutation } from './utils/redisListCache';
+import { bumpListCacheVersion, listCacheFamiliesToBump } from './utils/redisListCache';
 import deepcallRoutes from './routes/deepcallRoutes';
 
 const app: Application = express();
@@ -201,8 +201,9 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       actor: getActor(req)
     });
 
-    if (res.statusCode < 400 && isListCacheMutation(req.method, requestPath)) {
-      void bumpListCacheVersion();
+    const cacheFamilies = res.statusCode < 400 ? listCacheFamiliesToBump(req.method, requestPath) : [];
+    if (cacheFamilies.length > 0) {
+      void bumpListCacheVersion(cacheFamilies);
     }
   });
 

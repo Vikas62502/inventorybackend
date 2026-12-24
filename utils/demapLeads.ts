@@ -98,6 +98,17 @@ const inRange = (value: Date | string | null | undefined, range: DemapDateRange)
   return day >= range.fromDate && day <= range.toDate;
 };
 
+const nextYmd = (ymd: string): string => {
+  const [year, month, day] = ymd.split('-').map((part) => Number(part));
+  const next = new Date(Date.UTC(year, month - 1, day + 1));
+  return next.toISOString().slice(0, 10);
+};
+
+const rangeBounds = (range: DemapDateRange): { fromTs: string; toTs: string } => ({
+  fromTs: `${range.fromDate}T00:00:00+05:30`,
+  toTs: `${nextYmd(range.toDate)}T00:00:00+05:30`
+});
+
 export const listOpenDemappedMobiles = async (): Promise<string[]> => {
   const rows = await sequelize.query<{ mobileNormalized: string }>(
     `SELECT "mobile_normalized" AS "mobileNormalized"
@@ -213,25 +224,35 @@ type DemapListRecord = LeadRecord & {
   hasQuotation: boolean;
 };
 
+const yieldToEventLoop = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
 export const listDemapLeads = async (range: DemapDateRange): Promise<DemapLeadRow[]> => {
   const demapped = await loadOpenDemappedMobiles();
+  const bounds = rangeBounds(range);
   const leads = await sequelize.query<DemapListRecord>(
-    `WITH range_leads AS (
+    `WITH range_ids AS (
+       SELECT id
+         FROM calling_leads
+        WHERE "createdAt" >= :fromTs AND "createdAt" < :toTs
+       UNION
+       SELECT "leadId" AS id
+         FROM calling_action_history
+        WHERE "actionAt" >= :fromTs AND "actionAt" < :toTs
+     ),
+     range_leads AS (
        SELECT cl.id, cl.name, cl.mobile, cl."mobileNormalized", cl.city, cl.state, cl."createdAt"
          FROM calling_leads cl
-        WHERE (cl."createdAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
-           OR EXISTS (
-             SELECT 1 FROM calling_action_history h
-              WHERE h."leadId" = cl.id
-                AND (h."actionAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
-           )
+         JOIN range_ids r ON r.id = cl.id
      ),
      latest AS (
        SELECT DISTINCT ON (h."leadId")
               h."leadId", h.action, h."statusLabel", h."statusReason", h."statusCategory",
               h."reasonCategory", h."callRemark", h."actionAt"
          FROM calling_action_history h
-         JOIN range_leads r ON r.id = h."leadId"
+         JOIN range_ids r ON r.id = h."leadId"
         ORDER BY h."leadId", h."actionAt" DESC
      )
      SELECT r.id, r.name, r.mobile, r."mobileNormalized", r.city, r.state, r."createdAt",
@@ -239,20 +260,21 @@ export const listDemapLeads = async (range: DemapDateRange): Promise<DemapLeadRo
             NULLIF(TRIM(CONCAT(COALESCE(d."firstName", ''), ' ', COALESCE(d."lastName", ''))), '') AS "dealerName",
             l.action, l."statusLabel", l."statusReason", l."statusCategory", l."reasonCategory", l."callRemark", l."actionAt",
             a.action AS "assignmentAction", a."callRemark" AS "assignmentRemark", a."actionAt" AS "assignmentActionAt",
-            (q.calling_lead_id IS NOT NULL) AS "hasQuotation"
+            EXISTS (
+              SELECT 1 FROM quotations q WHERE q.calling_lead_id = r.id
+            ) AS "hasQuotation"
        FROM range_leads r
        LEFT JOIN latest l ON l."leadId" = r.id
        LEFT JOIN dealer_lead_assignments a ON a."leadId" = r.id
        LEFT JOIN dealers d ON d.id = a."dealerId"
-       LEFT JOIN (
-         SELECT DISTINCT calling_lead_id FROM quotations WHERE calling_lead_id IS NOT NULL
-       ) q ON q.calling_lead_id = r.id
       ORDER BY r.name ASC`,
-    { replacements: { fromDate: range.fromDate, toDate: range.toDate }, type: QueryTypes.SELECT }
+    { replacements: bounds, type: QueryTypes.SELECT }
   );
 
   const rows: DemapLeadRow[] = [];
-  for (const lead of leads) {
+  for (let index = 0; index < leads.length; index += 1) {
+    const lead = leads[index];
+    if (index > 0 && index % 400 === 0) await yieldToEventLoop();
     if (demapped.has(String(lead.mobileNormalized))) continue;
     const history = lead.action || lead.statusLabel || lead.callRemark
       ? {
@@ -289,6 +311,7 @@ export const listDemapLeads = async (range: DemapDateRange): Promise<DemapLeadRo
 };
 
 let demapListCache: { key: string; at: number; rows: DemapLeadRow[] } | null = null;
+let demapListInflight: { key: string; promise: Promise<DemapLeadRow[]> } | null = null;
 
 export const clearDemapListCache = (): void => {
   demapListCache = null;
@@ -299,9 +322,17 @@ export const listDemapLeadsCached = async (range: DemapDateRange): Promise<Demap
   if (demapListCache && demapListCache.key === key && Date.now() - demapListCache.at < 120000) {
     return demapListCache.rows;
   }
-  const rows = await listDemapLeads(range);
-  demapListCache = { key, at: Date.now(), rows };
-  return rows;
+  if (demapListInflight && demapListInflight.key === key) return demapListInflight.promise;
+  const promise = listDemapLeads(range)
+    .then((rows) => {
+      demapListCache = { key, at: Date.now(), rows };
+      return rows;
+    })
+    .finally(() => {
+      if (demapListInflight?.promise === promise) demapListInflight = null;
+    });
+  demapListInflight = { key, promise };
+  return promise;
 };
 
 export type DemapRequest = {
@@ -310,6 +341,25 @@ export type DemapRequest = {
   mobiles: string[];
   resumeJourneyOnReupload: boolean;
   demappedBy: string;
+  demappedByName: string;
+  historyBatchId: string;
+  historySource: string;
+  historyFileName: string;
+  historyRequestedCount: number;
+};
+
+export type DemapHistoryRow = {
+  id: string;
+  source: string;
+  fileName: string | null;
+  fromDate: string | null;
+  toDate: string | null;
+  requestedCount: number;
+  demappedCount: number;
+  demappedBy: string | null;
+  demappedByName: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
 };
 
 const stringList = (value: unknown): string[] => {
@@ -317,14 +367,25 @@ const stringList = (value: unknown): string[] => {
   return value.map((item) => String(item || '').trim()).filter(Boolean);
 };
 
-export const readDemapRequest = (body: Record<string, unknown>, demappedBy: string): DemapRequest => ({
+const clip = (value: unknown, max: number): string => String(value ?? '').trim().slice(0, max);
+
+export const readDemapRequest = (
+  body: Record<string, unknown>,
+  demappedBy: string,
+  demappedByName = ''
+): DemapRequest => ({
   range: parseDemapDateRange(body),
   leadIds: stringList(body.leadIds ?? body.lead_ids),
   mobiles: stringList(body.mobiles)
     .map((mobile) => normalizeDemapMobile(mobile))
     .filter((mobile): mobile is string => Boolean(mobile)),
   resumeJourneyOnReupload: body.resumeJourneyOnReupload !== false && body.resume_journey_on_reupload !== false,
-  demappedBy
+  demappedBy,
+  demappedByName: clip(demappedByName || body.demappedByName, 120),
+  historyBatchId: clip(body.historyBatchId ?? body.history_batch_id, 50),
+  historySource: clip(body.historySource ?? body.source, 20) || 'list',
+  historyFileName: clip(body.historyFileName ?? body.fileName ?? body.file_name, 255),
+  historyRequestedCount: Math.max(0, Number(body.historyRequestedCount ?? body.requestedCount) || 0)
 });
 
 export class DemapNotEligibleError extends Error {
@@ -391,42 +452,121 @@ export const demapLeads = async (request: DemapRequest): Promise<{ demapped: num
   if (!targets.length) return { demapped: 0, leadIds: [] };
 
   const leadIds = targets.map((row) => row.leadId);
-  const assignments = await loadAssignments(leadIds);
-  const history = await loadLatestActions(leadIds);
-
-  await sequelize.transaction(async (transaction) => {
-    for (const row of targets) {
-      const assignment = assignments.get(row.leadId) || null;
-      const latest = history.get(row.leadId) || null;
-      await sequelize.query(
-        `INSERT INTO calling_lead_demaps
-           (id, lead_id, mobile_normalized, journey_snapshot, demapped_at, demapped_by, resume_on_reupload, resumed_at)
-         VALUES (:id, :leadId, :mobile, CAST(:snapshot AS jsonb), NOW(), :demappedBy, :resume, NULL)`,
-        {
-          replacements: {
-            id: uuidv4(),
-            leadId: row.leadId,
-            mobile: row.mobile,
-            snapshot: JSON.stringify({
+  const demappedBy = String(request.demappedBy || 'unknown').slice(0, 50);
+  const batchSize = 100;
+  for (let index = 0; index < targets.length; index += batchSize) {
+    const batch = targets.slice(index, index + batchSize);
+    const batchIds = batch.map((row) => row.leadId);
+    const assignments = await loadAssignments(batchIds);
+    const history = await loadLatestActions(batchIds);
+    await sequelize.transaction(async (transaction) => {
+      for (const row of batch) {
+        const assignment = assignments.get(row.leadId) || null;
+        const latest = history.get(row.leadId) || null;
+        await sequelize.query(
+          `INSERT INTO calling_lead_demaps
+             (id, lead_id, mobile_normalized, journey_snapshot, demapped_at, demapped_by, resume_on_reupload, resumed_at, batch_id)
+           VALUES (:id, :leadId, :mobile, CAST(:snapshot AS jsonb), NOW(), :demappedBy, :resume, NULL, :batchId)`,
+          {
+            replacements: {
+              id: uuidv4(),
               leadId: row.leadId,
-              assignment,
-              latestAction: latest
-            }),
-            demappedBy: request.demappedBy,
-            resume: request.resumeJourneyOnReupload
-          },
+              mobile: row.mobile,
+              snapshot: JSON.stringify({
+                leadId: row.leadId,
+                assignment,
+                latestAction: latest
+              }),
+              demappedBy,
+              resume: request.resumeJourneyOnReupload,
+              batchId: request.historyBatchId || null
+            },
+            transaction
+          }
+        );
+        await sequelize.query(`DELETE FROM dealer_lead_assignments WHERE "leadId" = :leadId`, {
+          replacements: { leadId: row.leadId },
           transaction
-        }
-      );
-      await sequelize.query(`DELETE FROM dealer_lead_assignments WHERE "leadId" = :leadId`, {
-        replacements: { leadId: row.leadId },
-        transaction
-      });
-    }
-  });
+        });
+      }
+    });
+  }
 
   clearDemapListCache();
+  await recordDemapHistory(request, targets.length);
   return { demapped: targets.length, leadIds };
+};
+
+const recordDemapHistory = async (request: DemapRequest, demappedCount: number): Promise<void> => {
+  if (!demappedCount) return;
+  const id = request.historyBatchId || uuidv4();
+  const requested = request.historyRequestedCount || demappedCount;
+  try {
+    await sequelize.query(
+      `INSERT INTO calling_lead_demap_batches
+         (id, source, file_name, from_date, to_date, requested_count, demapped_count, demapped_by, demapped_by_name, created_at, updated_at)
+       VALUES
+         (:id, :source, :fileName, :fromDate, :toDate, :requested, :demapped, :demappedBy, :demappedByName, NOW(), NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         demapped_count = calling_lead_demap_batches.demapped_count + EXCLUDED.demapped_count,
+         requested_count = GREATEST(calling_lead_demap_batches.requested_count, EXCLUDED.requested_count),
+         updated_at = NOW()`,
+      {
+        replacements: {
+          id,
+          source: request.historySource || 'list',
+          fileName: request.historyFileName || null,
+          fromDate: request.range?.fromDate || null,
+          toDate: request.range?.toDate || null,
+          requested,
+          demapped: demappedCount,
+          demappedBy: String(request.demappedBy || 'unknown').slice(0, 50),
+          demappedByName: request.demappedByName || null
+        }
+      }
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Could not store demap history', message);
+  }
+};
+
+export const listDemapHistory = async (limit = 50): Promise<DemapHistoryRow[]> => {
+  const rows = await sequelize.query<{
+    id: string;
+    source: string;
+    fileName: string | null;
+    fromDate: string | null;
+    toDate: string | null;
+    requestedCount: number;
+    demappedCount: number;
+    demappedBy: string | null;
+    demappedByName: string | null;
+    createdAt: Date | string | null;
+    updatedAt: Date | string | null;
+  }>(
+    `SELECT id, source, file_name AS "fileName", from_date AS "fromDate", to_date AS "toDate",
+            requested_count AS "requestedCount", demapped_count AS "demappedCount",
+            demapped_by AS "demappedBy", demapped_by_name AS "demappedByName",
+            created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM calling_lead_demap_batches
+      ORDER BY created_at DESC
+      LIMIT :limit`,
+    { replacements: { limit: Math.min(100, Math.max(1, limit)) }, type: QueryTypes.SELECT }
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    source: String(row.source || 'list'),
+    fileName: row.fileName,
+    fromDate: row.fromDate,
+    toDate: row.toDate,
+    requestedCount: Number(row.requestedCount) || 0,
+    demappedCount: Number(row.demappedCount) || 0,
+    demappedBy: row.demappedBy,
+    demappedByName: row.demappedByName,
+    createdAt: asIso(row.createdAt),
+    updatedAt: asIso(row.updatedAt)
+  }));
 };
 
 export const findOpenDemappedMobiles = async (mobiles: string[]): Promise<Set<string>> => {
