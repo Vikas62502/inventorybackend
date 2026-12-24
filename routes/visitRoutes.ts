@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import multer, { MulterError } from 'multer';
 import {
@@ -305,8 +306,8 @@ router.post('/', authenticate, authorizeDealer, validate(createVisitSchema), cre
  *       401:
  *         description: Unauthorized
  */
-router.get('/', authenticate, authorizeDealer, getAllVisits);
-router.get('/:visitId', getVisitById);
+router.get('/', authenticate, authorizeDealer, redisGetCache, getAllVisits);
+router.get('/:visitId', authenticate, redisGetCache, getVisitById);
 
 /**
  * @swagger

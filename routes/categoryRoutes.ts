@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   getAllCategories,
@@ -16,6 +17,7 @@ router.get('/:id', getCategoryById);
 
 // Protected routes
 router.use(authenticate);
+router.use(redisGetCache);
 
 // Only super-admin and admin can manage categories
 router.post('/', authorize('super-admin', 'admin'), createCategory);

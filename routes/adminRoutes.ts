@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import multer, { MulterError } from 'multer';
 import {
@@ -172,6 +173,7 @@ function isAccountsPaymentDetailsBody(body: Record<string, unknown> | null | und
 
 // All routes require authentication
 router.use(authenticate);
+router.use(redisGetCache);
 
 /**
  * @swagger

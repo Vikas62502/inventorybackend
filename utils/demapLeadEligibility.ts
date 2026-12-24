@@ -20,8 +20,9 @@ const normalize = (value: unknown): string =>
   String(value ?? '')
     .trim()
     .toLowerCase()
-    .replace(/[_/]+/g, ' ')
-    .replace(/\s+/g, ' ');
+    .replace(/[_/()₹>,-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 const NOT_CONNECTED_LABELS = new Set([
   'call unanswered',
@@ -53,17 +54,48 @@ const FOLLOW_UP_LABELS = new Set([
   'rescheduled'
 ]);
 
-const NOT_INTERESTED_LABELS = new Set(['not interested', 'not interested currently']);
+const NOT_INTERESTED_LABELS = new Set([
+  'not interested',
+  'not interested currently',
+  'already installed solar',
+  'already in discussion with another vendor',
+  'not eligible for solar',
+  'tenant no ownership',
+  'commercial residential mismatch',
+  'no roof space issue',
+  'low electricity bill',
+  'single phase only',
+  'lost lead',
+  'already install solar',
+  'price too high',
+  'budget issue',
+  'trust issue',
+  'location not serviceable',
+  'chose competitor',
+  'no requirement',
+  'flat issue',
+  'apartment issue',
+  'low space issue'
+]);
 
 const INTERESTED_LABELS = new Set([
   'interested',
   'highly interested',
+  'need more information',
+  'own house',
+  'suitable roof available',
+  'high electricity bill 2000',
+  '3 phase connection available',
   'site visit scheduled',
+  'site visit done',
   'quotation shared',
+  'negotiation ongoing',
   'ready to buy',
-  'converted (deal closed)',
+  'converted deal closed',
   'payment received',
-  'site visit done'
+  'installation pending',
+  'installation completed',
+  'valid lead'
 ]);
 
 const statusText = (row: DemapActionInput | null | undefined): string => {
@@ -95,14 +127,16 @@ export const classifyDemapEligibility = (
   const action = normalize(row?.action).replace(/\s+/g, '_');
   const label = normalize(statusText(row));
   const reasonCategory = normalize(row?.reasonCategory).replace(/\s+/g, '_');
+  const statusCategory = normalize(row?.statusCategory).replace(/[\s-]+/g, '_');
+
+  // Spec lists these as not connected, even when the reports bucket calls some of them invalid.
+  if (action === 'start' || NOT_CONNECTED_LABELS.has(label) || (statusCategory === 'call_connectivity' && label)) {
+    return 'not_connected';
+  }
 
   if (action === 'follow_up' || action === 'rescheduled' || FOLLOW_UP_LABELS.has(label)) {
     return 'follow_up';
   }
-  if (reasonCategory === 'interested' || INTERESTED_LABELS.has(label)) return 'interested';
-
-  // Spec lists these as not connected, even when the reports bucket calls some of them invalid.
-  if (action === 'start' || NOT_CONNECTED_LABELS.has(label)) return 'not_connected';
 
   if (
     action === 'not_interested' ||
@@ -112,6 +146,7 @@ export const classifyDemapEligibility = (
   ) {
     return 'not_interested';
   }
+  if (reasonCategory === 'interested' || INTERESTED_LABELS.has(label)) return 'interested';
 
   if (!row || (!action && !label)) return 'not_connected';
   return 'interested';

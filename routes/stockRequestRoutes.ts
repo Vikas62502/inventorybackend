@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   getAllStockRequests,
@@ -18,6 +19,7 @@ const router: Router = express.Router();
 
 // All routes require authentication
 router.use(authenticate);
+router.use(redisGetCache);
 
 // Block agents from all stock request operations
 router.use((req, res, next) => {

@@ -21,10 +21,14 @@ export const validate = (schema: ZodSchema) => {
   return (req: Request, res: Response, next: NextFunction): void => {
     try {
       // Log incoming request for debugging
+      const safeBody =
+        typeof req.path === 'string' && req.path.includes('login-otp')
+          ? { username: req.body?.username }
+          : req.body;
       logger.debug('Validation request', {
         path: req.path,
         method: req.method,
-        body: req.body
+        body: safeBody
       });
 
       // Parse and transform the body, then update req.body with transformed values

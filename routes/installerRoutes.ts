@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { NextFunction, Request, Response, Router } from 'express';
 import multer, { MulterError } from 'multer';
 import { authenticate, authorizeInstaller, authorizeInstallerOrAdmin } from '../middleware/authQuotation';
@@ -101,8 +102,8 @@ const handleSingleInstallerUploadMultipart = (req: Request, res: Response, next:
 
 router.use(authenticate);
 
-router.get('/quotations', authorizeInstallerOrAdmin, getInstallerQueue);
-router.get('/queue', authorizeInstallerOrAdmin, getInstallerQueue);
+router.get('/quotations', authorizeInstallerOrAdmin, redisGetCache, getInstallerQueue);
+router.get('/queue', authorizeInstallerOrAdmin, redisGetCache, getInstallerQueue);
 
 router.patch(
   '/quotations/:quotationId/installation-status',

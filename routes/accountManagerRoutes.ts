@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   getAllAccountManagers,
@@ -20,6 +21,7 @@ const router: Router = express.Router();
 // All routes require authentication and admin role
 router.use(authenticate);
 router.use(authorizeAdmin);
+router.use(redisGetCache);
 
 /**
  * @swagger

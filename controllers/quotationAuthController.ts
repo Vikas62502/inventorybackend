@@ -9,6 +9,8 @@ import { normalizeInventoryRole } from '../utils/inventoryRole';
 import { resolveAccess } from '../utils/userAccess';
 import { workflowPermissionFieldsForApi } from '../utils/moduleFieldPermissions';
 import { normalizeDealerAddress } from '../utils/userAddress';
+import { matchPasswordLoginAccount, normalizeLoginId, type LoginAccount } from '../utils/loginIdentity';
+import { LoginOtpError, sendLoginOtp, verifyLoginOtp } from '../utils/loginOtp';
 
 /** §DN — login user.address includes dashboardAccess (same as access[]). */
 const loginAddressWithAccess = (row: Record<string, unknown>, access: string[]) => ({
@@ -21,13 +23,15 @@ const loginAddressWithAccess = (row: Record<string, unknown>, access: string[]) 
 export const login = async (req: Request, res: Response): Promise<void> => {
   try {
     const { username, password } = req.body;
+    const otpVerified = Boolean((req as Request & { otpVerified?: boolean }).otpVerified);
+    const otpAccount = (req as Request & { loginAccount?: LoginAccount }).loginAccount || null;
 
-    if (!username || !password) {
+    if (!username || (!password && !otpVerified)) {
       res.status(400).json({
         success: false,
         error: {
           code: 'VAL_002',
-          message: 'Username and password are required'
+          message: 'Username, email, or contact number and password are required'
         }
       });
       return;
@@ -45,8 +49,35 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // Try dealer first
-    let dealer = await Dealer.findOne({ where: { username } });
+    // A username, email, or contact can belong to more than one account.
+    // Password login must use the account whose password matches, not only the first table hit.
+    const loginId = normalizeLoginId(username);
+    let matched: LoginAccount | null = otpVerified ? otpAccount : null;
+    if (!otpVerified) {
+      const resolved = await matchPasswordLoginAccount(loginId, password, (plain, hash) => bcrypt.compare(plain, hash));
+      if (!resolved.account && resolved.inactive) {
+        res.status(401).json({
+          success: false,
+          error: {
+            code: 'AUTH_005',
+            message: resolved.inactive.inactiveMessage
+          }
+        });
+        return;
+      }
+      matched = resolved.account;
+    }
+    if (otpVerified && !matched) {
+      res.status(401).json({
+        success: false,
+        error: {
+          code: 'AUTH_001',
+          message: 'Invalid username, email, contact number, or password'
+        }
+      });
+      return;
+    }
+    let dealer = matched?.kind === 'dealer' ? (matched.record as Dealer) : null;
     if (dealer) {
       if (!dealer.isActive) {
         logError('Login attempt - account inactive', new Error('Account inactive'), { username, dealerId: dealer.id });
@@ -60,14 +91,14 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         return;
       }
 
-      const isValidPassword = await bcrypt.compare(password, dealer.password);
+      const isValidPassword = otpVerified || (await bcrypt.compare(password, dealer.password));
       if (!isValidPassword) {
         logError('Login attempt - invalid password', new Error('Invalid password'), { username, dealerId: dealer.id });
         res.status(401).json({
           success: false,
           error: {
             code: 'AUTH_001',
-            message: 'Invalid username or password'
+            message: 'Invalid username, email, contact number, or password'
           }
         });
         return;
@@ -136,7 +167,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     }
 
     // Try visitor
-    const visitor = await Visitor.findOne({ where: { username } });
+    const visitor = matched?.kind === 'visitor' ? (matched.record as Visitor) : null;
     if (visitor) {
       if (!visitor.isActive) {
         res.status(401).json({
@@ -149,13 +180,13 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         return;
       }
 
-      const isValidPassword = await bcrypt.compare(password, visitor.password);
+      const isValidPassword = otpVerified || (await bcrypt.compare(password, visitor.password));
       if (!isValidPassword) {
         res.status(401).json({
           success: false,
           error: {
             code: 'AUTH_001',
-            message: 'Invalid username or password'
+            message: 'Invalid username, email, contact number, or password'
           }
         });
         return;
@@ -209,7 +240,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     }
 
     // Installation field team (username/password on installation_teams)
-    const installationTeam = await InstallationTeam.findOne({ where: { username } });
+    const installationTeam = matched?.kind === 'installation-team' ? (matched.record as InstallationTeam) : null;
     if (installationTeam) {
       if (!installationTeam.isActive) {
         res.status(401).json({
@@ -222,14 +253,14 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         return;
       }
 
-      const isValidTeamPassword = await bcrypt.compare(password, installationTeam.password);
+      const isValidTeamPassword = otpVerified || (await bcrypt.compare(password, installationTeam.password));
       if (!isValidTeamPassword) {
         logError('Login attempt - invalid password', new Error('Invalid password'), { username, installationTeamId: installationTeam.id });
         res.status(401).json({
           success: false,
           error: {
             code: 'AUTH_001',
-            message: 'Invalid username or password'
+            message: 'Invalid username, email, contact number, or password'
           }
         });
         return;
@@ -284,7 +315,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     }
 
     // Try Account Manager
-    const accountManager = await AccountManager.findOne({ where: { username } });
+    const accountManager = matched?.kind === 'account-manager' ? (matched.record as AccountManager) : null;
     if (accountManager) {
       if (!accountManager.isActive) {
         logError('Login attempt - account manager inactive', new Error('Account manager inactive'), { username, accountManagerId: accountManager.id });
@@ -298,14 +329,14 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         return;
       }
 
-      const isValidPassword = await bcrypt.compare(password, accountManager.password);
+      const isValidPassword = otpVerified || (await bcrypt.compare(password, accountManager.password));
       if (!isValidPassword) {
         logError('Login attempt - invalid password', new Error('Invalid password'), { username, accountManagerId: accountManager.id });
         res.status(401).json({
           success: false,
           error: {
             code: 'AUTH_001',
-            message: 'Invalid username or password'
+            message: 'Invalid username, email, contact number, or password'
           }
         });
         return;
@@ -398,7 +429,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     }
 
     // Try User model (Inventory System) as fallback
-    const user = await User.findOne({ where: { username } });
+    const user = matched?.kind === 'user' ? (matched.record as User) : null;
     if (user) {
       if (!user.is_active) {
         logError('Login attempt - account inactive', new Error('Account inactive'), { username, userId: user.id });
@@ -412,14 +443,14 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         return;
       }
 
-      const isValidPassword = await bcrypt.compare(password, user.password);
+      const isValidPassword = otpVerified || (await bcrypt.compare(password, user.password));
       if (!isValidPassword) {
         logError('Login attempt - invalid password', new Error('Invalid password'), { username, userId: user.id });
         res.status(401).json({
           success: false,
           error: {
             code: 'AUTH_001',
-            message: 'Invalid username or password'
+            message: 'Invalid username, email, contact number, or password'
           }
         });
         return;
@@ -471,7 +502,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       success: false,
       error: {
         code: 'AUTH_001',
-        message: 'Invalid username or password'
+        message: 'Invalid username, email, contact number, or password'
       }
     });
   } catch (error) {
@@ -483,6 +514,53 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         message: 'Internal server error'
       }
     });
+  }
+};
+
+const loginOtpFailure = (res: Response, error: unknown): void => {
+  if (error instanceof LoginOtpError) {
+    res.status(error.status).json({
+      success: false,
+      error: { code: error.code, message: error.message }
+    });
+    return;
+  }
+  logError('Login OTP error', error);
+  res.status(500).json({
+    success: false,
+    error: { code: 'SYS_001', message: 'Could not complete OTP login' }
+  });
+};
+
+export const sendLoginOtpCode = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await sendLoginOtp(req.body?.username);
+    res.json({
+      success: true,
+      data: {
+        channel: result.channel,
+        destination: result.destination,
+        expiresInSeconds: result.expiresInSeconds,
+        message: result.destination === 'Kamlesh Sir'
+          ? 'OTP sent to Kamlesh Sir'
+          : `OTP sent to ${result.destination}`
+      }
+    });
+  } catch (error) {
+    loginOtpFailure(res, error);
+  }
+};
+
+export const verifyLoginOtpCode = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const account: LoginAccount = await verifyLoginOtp(req.body?.username, req.body?.otp);
+    (req as Request & { otpVerified?: boolean; loginAccount?: LoginAccount }).otpVerified = true;
+    (req as Request & { loginAccount?: LoginAccount }).loginAccount = account;
+    req.body.username = account.username;
+    req.body.password = '';
+    await login(req, res);
+  } catch (error) {
+    loginOtpFailure(res, error);
   }
 };
 

@@ -3,7 +3,8 @@ import { logError } from '../utils/loggerHelper';
 import {
   DemapNotEligibleError,
   demapLeads,
-  listDemapLeads,
+  listDemapLeadsCached,
+  listOpenDemappedMobiles,
   parseDemapDateRange,
   readDemapRequest
 } from '../utils/demapLeads';
@@ -21,14 +22,21 @@ export const getDemapLeads = async (req: Request, res: Response): Promise<void> 
       });
       return;
     }
-    const leads = await listDemapLeads(range);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 50));
+    const [mobiles, allRows] = await Promise.all([listOpenDemappedMobiles(), listDemapLeadsCached(range)]);
+    const start = (page - 1) * limit;
+    const rows = allRows.slice(start, start + limit);
     res.json({
       success: true,
       fromDate: range.fromDate,
       toDate: range.toDate,
-      count: leads.length,
-      leads,
-      data: leads
+      count: allRows.length,
+      page,
+      limit,
+      mobiles,
+      rows,
+      data: { mobiles, rows, count: allRows.length, page, limit }
     });
   } catch (error) {
     logError('List demap leads error', error, { userId: actorId(req) });

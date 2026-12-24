@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   getAllProducts,
@@ -45,7 +46,7 @@ router.get('/', getAllProducts);
  *       200:
  *         description: Inventory levels
  */
-router.get('/inventory/levels', authenticate, getInventoryLevels);
+router.get('/inventory/levels', authenticate, redisGetCache, getInventoryLevels);
 
 /**
  * @swagger
@@ -56,7 +57,7 @@ router.get('/inventory/levels', authenticate, getInventoryLevels);
  *     security:
  *       - bearerAuth: []
  */
-router.get('/:id/serial-numbers', authenticate, getProductSerialNumbers);
+router.get('/:id/serial-numbers', authenticate, redisGetCache, getProductSerialNumbers);
 
 /**
  * @swagger
@@ -80,6 +81,7 @@ router.get('/:id', getProductById);
 
 // Protected mutation routes
 router.use(authenticate);
+router.use(redisGetCache);
 
 /**
  * @swagger

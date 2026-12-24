@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import { authenticate } from '../middleware/authQuotation';
 import { requireAnyAccess } from '../utils/userAccess';
@@ -26,6 +27,7 @@ export const createMetaLeadAdsRouter = (
 
   router.use(authenticate);
   router.use(authorizeHrOrAdmin);
+router.use(redisGetCache);
 
   router.get('/lead-forms', controller.listLeadForms);
   router.get('/lead-forms/:formId/leads', controller.listFormLeads);

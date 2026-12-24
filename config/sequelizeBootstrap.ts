@@ -1123,6 +1123,32 @@ const ensureCreatedCallingAssignmentRemap = async (): Promise<void> => {
  * Admin approve + file-login unlock OTP (4-digit, 30 min TTL).
  * Unique (quotation_id, purpose) so approve | file_login_unlock can coexist.
  */
+const ensureLoginOtpsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS login_otps (
+        id SERIAL PRIMARY KEY,
+        account_type VARCHAR(40) NOT NULL,
+        account_id VARCHAR(64) NOT NULL,
+        otp_hash VARCHAR(128) NOT NULL,
+        channel VARCHAR(16) NOT NULL,
+        destination_masked VARCHAR(160) NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        expires_at TIMESTAMPTZ NOT NULL,
+        consumed_at TIMESTAMPTZ NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS login_otps_account_idx ON login_otps (account_type, account_id, created_at DESC);'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure login_otps table', { message });
+  }
+};
+
 const ensureApprovalOtpsTable = async (): Promise<void> => {
   try {
     await sequelize.query(`
@@ -1573,6 +1599,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     }
     await ensureCreatedCallingAssignmentRemap();
     await ensureOldSheetSourcesDisabled();
+    await ensureLoginOtpsTable();
     await ensureApprovalOtpsTable();
     await ensureApprovalOtpVerifiedColumns();
     await ensureSiteAdditionExpensesTable();

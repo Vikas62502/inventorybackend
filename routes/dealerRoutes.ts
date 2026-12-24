@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   registerDealer,
@@ -120,6 +121,7 @@ router.post('/register', validate(registerDealerSchema), registerDealer);
 // All routes below require authentication
 router.use(authenticate);
 router.use(authorizeDealer);
+router.use(redisGetCache);
 
 /**
  * @swagger

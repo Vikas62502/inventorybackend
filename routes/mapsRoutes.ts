@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import { authenticateInventoryOrQuotation } from '../middleware/authQuotation';
 import { mapsRateLimit } from '../middleware/mapsRateLimit';
@@ -7,6 +8,7 @@ const router: Router = express.Router();
 
 /** All maps proxy routes require a logged-in session (inventory or quotation JWT). */
 router.use(authenticateInventoryOrQuotation);
+router.use(redisGetCache);
 router.use(mapsRateLimit);
 
 /**

@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   getAllInventoryTransactions,
@@ -14,8 +15,8 @@ const router: Router = express.Router();
 router.use(authenticate);
 
 // Read routes aligned with product-table access roles.
-router.get('/', authorize('super-admin', 'super-admin-manager', 'admin', 'account', 'agent'), getAllInventoryTransactions);
-router.get('/:id', authorize('super-admin', 'super-admin-manager', 'admin', 'account', 'agent'), getInventoryTransactionById);
+router.get('/', authorize('super-admin', 'super-admin-manager', 'admin', 'account', 'agent'), redisGetCache, getAllInventoryTransactions);
+router.get('/:id', authorize('super-admin', 'super-admin-manager', 'admin', 'account', 'agent'), redisGetCache, getInventoryTransactionById);
 
 // Create - super-admin and admin can create manual transactions
 router.post('/', authorize('super-admin', 'admin'), validate(createInventoryTransactionSchema), createInventoryTransaction);

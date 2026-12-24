@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import multer from 'multer';
 import { authenticate } from '../middleware/authQuotation';
@@ -68,6 +69,7 @@ router.post('/sheet-sources/sync-all', authenticateHrOrCron, postHrSheetSourcesS
 router.post('/sheet-sources/write-back-all', authenticateHrOrCron, postHrSheetSourcesWriteBackAll);
 
 router.use(authenticate);
+router.use(redisGetCache);
 
 /** §AX — Calling Reports may use HR calling-actions alias (GET only). */
 router.get(

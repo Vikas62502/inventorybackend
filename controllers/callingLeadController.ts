@@ -2832,6 +2832,7 @@ const promoteQueuedLeadIfSlotAvailable = async (
               )
             )
             ${onlyClaimSocial ? `AND ${socialCallingLeadSqlPredicate('cl')}` : ''}
+            AND ${mobileAvailableForDealerSql(dealerId, 'cl')}
         )
       ORDER BY (
         SELECT ${socialCallingLeadOrderCaseSql('cl')}
@@ -2888,7 +2889,8 @@ const promoteQueuedLeadIfSlotAvailable = async (
           `),
           ...(onlyClaimSocial
             ? [Sequelize.literal(socialCallingLeadSqlPredicate('"CallingLead"'))]
-            : [])
+            : []),
+          Sequelize.literal(mobileAvailableForDealerSql(dealerId, '"CallingLead"'))
         ]
       },
       order: [
@@ -4217,6 +4219,44 @@ const sortCallableQueueLeads = (queue: any[]): any[] => {
   });
 };
 
+/** A mobile already given to a real dealer, or already called by this dealer, stays with that one user. */
+const mobileAvailableForDealerSql = (dealerId: string, leadAlias: string) => {
+  const escapedDealerId = escapeSqlString(dealerId);
+  const sentinels = Array.from(HR_UPLOAD_UNASSIGNED_DEALER_SENTINELS)
+    .map((value) => `'${value.replace(/'/g, "''")}'`)
+    .join(', ');
+  return `
+    NOT EXISTS (
+      SELECT 1
+      FROM "calling_leads" AS takenLead
+      JOIN "dealer_lead_assignments" AS takenAsg ON takenAsg."leadId" = takenLead."id"
+      WHERE takenLead."mobileNormalized" = ${leadAlias}."mobileNormalized"
+        AND LOWER(TRIM(takenAsg."dealerId")) NOT IN (${sentinels})
+        AND LOWER(TRIM(takenAsg."dealerId")) <> LOWER(TRIM('${escapedDealerId}'))
+        AND takenAsg."status" IN ('queued', 'assigned', 'active', 'in_progress', 'rescheduled')
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "dealer_lead_assignments" AS newer
+          WHERE newer."leadId" = takenAsg."leadId"
+            AND (
+              newer."assignedAt" > takenAsg."assignedAt"
+              OR (
+                newer."assignedAt" = takenAsg."assignedAt"
+                AND newer."createdAt" > takenAsg."createdAt"
+              )
+            )
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM "calling_action_history" AS cah
+      JOIN "calling_leads" AS calledLead ON calledLead."id" = cah."leadId"
+      WHERE cah."dealerId" = '${escapedDealerId}'
+        AND calledLead."mobileNormalized" = ${leadAlias}."mobileNormalized"
+    )
+  `;
+};
+
 const buildCallableQueue = async (
   dealerId: string,
   limit = 500,
@@ -4256,7 +4296,45 @@ const buildCallableQueue = async (
 
   const mapped = await mapAssignmentRowsToQueueLeads(dealerId, rows as any[]);
   await applyDeepcallSourceToCallingRows(mapped);
-  return sortCallableQueueLeads(mapped);
+  const calledMobiles = await loadDealerCalledMobiles(dealerId);
+  const seenMobiles = new Set<string>();
+  const unique: any[] = [];
+  const nowMs = Date.now();
+  for (const row of sortCallableQueueLeads(mapped)) {
+    const mobile = String(row?.mobile || row?.customerMobile || '').replace(/\D/g, '').slice(-10);
+    const status = String(row?.status || '').trim().toLowerCase();
+    const nextMs = row?.nextFollowUpAt ? new Date(row.nextFollowUpAt).getTime() : NaN;
+    const dueFollowUp = status === 'rescheduled' && Number.isFinite(nextMs) && nextMs <= nowMs;
+    // Same person stays one open call for this dealer. A due follow-up can return once.
+    if (
+      status !== 'in_progress' &&
+      !dueFollowUp &&
+      mobile.length >= 8 &&
+      calledMobiles.has(mobile)
+    ) {
+      continue;
+    }
+    if (mobile.length >= 8 && seenMobiles.has(mobile)) continue;
+    if (mobile.length >= 8) seenMobiles.add(mobile);
+    unique.push(row);
+  }
+  return unique;
+};
+
+const loadDealerCalledMobiles = async (dealerId: string): Promise<Set<string>> => {
+  const rows = (await sequelize.query(
+    `SELECT DISTINCT cl."mobile", cl."mobileNormalized"
+       FROM "calling_action_history" AS cah
+       LEFT JOIN "calling_leads" AS cl ON cl."id" = cah."leadId"
+      WHERE cah."dealerId" = :dealerId`,
+    { replacements: { dealerId }, type: QueryTypes.SELECT }
+  )) as Array<{ mobile?: string | null; mobileNormalized?: string | null }>;
+  const mobiles = new Set<string>();
+  for (const row of rows) {
+    const digits = String(row.mobileNormalized || row.mobile || '').replace(/\D/g, '').slice(-10);
+    if (digits.length >= 8) mobiles.add(digits);
+  }
+  return mobiles;
 };
 
 const buildDealerQueueCounts = async (dealerId: string) => {
@@ -4346,10 +4424,14 @@ const mapAssignmentToScheduledLead = (
 
 const dedupeScheduledLeadsByLeadId = (rows: any[]) => {
   const byLeadId = new Map<string, any>();
+  const seenMobiles = new Set<string>();
   for (const row of rows) {
     const leadId = String(row.leadId || row.id || '');
     if (!leadId || byLeadId.has(leadId)) continue;
+    const mobile = String(row.mobile || row.customerMobile || row.lead?.mobile || '').replace(/\D/g, '').slice(-10);
+    if (mobile.length >= 8 && seenMobiles.has(mobile)) continue;
     byLeadId.set(leadId, row);
+    if (mobile.length >= 8) seenMobiles.add(mobile);
   }
   return Array.from(byLeadId.values());
 };
@@ -4760,12 +4842,17 @@ const buildRecentActions = async (dealerId: string, limit = 1000) => {
 
   // UI requirement: at most ONE recent item per leadId.
   // We return the latest history row per leadId (rows are already sorted DESC).
-  const seen = new Set<string>();
+  const seenLeads = new Set<string>();
+  const seenMobiles = new Set<string>();
   const out: any[] = [];
   for (const row of rows as any[]) {
-    const leadId = String(row.leadId);
-    if (seen.has(leadId)) continue;
-    seen.add(leadId);
+    const leadId = String(row.leadId || '');
+    const mobile = mobileFromHistoryRow(row);
+    if (leadId && seenLeads.has(leadId)) continue;
+    // One person stays one row for this dealer, even when the same mobile has more than one lead.
+    if (mobile.length >= 8 && seenMobiles.has(mobile)) continue;
+    if (leadId) seenLeads.add(leadId);
+    if (mobile.length >= 8) seenMobiles.add(mobile);
     out.push(callingActionToApiJson(row));
     if (out.length >= limit) break;
   }
@@ -4786,7 +4873,7 @@ const resolveDealerQueueHead = (queue: any[]) => {
   return { lead: head, currentLead: head, nextLead: head };
 };
 
-const DEALER_QUEUE_SNAPSHOT_TTL_MS = 1500;
+const DEALER_QUEUE_SNAPSHOT_TTL_MS = 8000;
 const dealerQueueSnapshotCache = new Map<string, { at: number; value: any }>();
 const dealerQueueSnapshotInflight = new Map<string, Promise<any>>();
 const dealerQueueSnapshotEpoch = new Map<string, number>();
@@ -4854,7 +4941,7 @@ const buildDealerQueueSnapshotFresh = async (
   let recentActions: any[] = [];
 
   const [queueResult, countsResult, scheduledResult, recentResult] = await Promise.allSettled([
-    buildCallableQueue(dealerId, 500, allocate, excludeLeadId),
+    buildCallableQueue(dealerId, 150, allocate, excludeLeadId),
     buildDealerQueueCounts(dealerId),
     buildScheduledLeads(dealerId),
     buildRecentActions(dealerId, recentActionsLimit)
@@ -4881,7 +4968,10 @@ const buildDealerQueueSnapshotFresh = async (
     logError('buildRecentActions failed (non-fatal)', recentResult.reason, { dealerId });
   }
 
-  if (!light) await attachDeepcallCallDetails([...queue, ...scheduledLeads]);
+  if (!light) {
+    // Current lead, due follow-ups, and recent rows need call details. The rest of the queue does not.
+    await attachDeepcallCallDetails([...queue.slice(0, 3), ...scheduledLeads, ...recentActions]);
+  }
 
   const { lead, currentLead, nextLead } = resolveDealerQueueHead(queue);
 

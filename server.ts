@@ -2,6 +2,7 @@
 import 'dotenv/config';
 import express, { Application, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import zlib from 'zlib';
 import path from 'path';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './config/swagger';
@@ -74,6 +75,7 @@ import metaWebhookRoutes from './routes/metaWebhookRoutes';
 import metaLeadAdsRoutes from './routes/metaLeadAdsRoutes';
 import deepcallWebhookRoutes from './routes/deepcallWebhookRoutes';
 import { startDeepcallSyncScheduler } from './utils/deepcall/sync';
+import { bumpListCacheVersion, isListCacheMutation } from './utils/redisListCache';
 import deepcallRoutes from './routes/deepcallRoutes';
 
 const app: Application = express();
@@ -122,6 +124,31 @@ app.use(
 // Increase body parser limits to handle larger payloads
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const accept = String(req.headers['accept-encoding'] || '');
+  if (!accept.includes('gzip')) {
+    next();
+    return;
+  }
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (res.headersSent) return originalJson(body);
+    const payload = JSON.stringify(body);
+    if (payload.length < 1024) return originalJson(body);
+    zlib.gzip(payload, (error, compressed) => {
+      if (error || res.headersSent) {
+        originalJson(body);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(compressed);
+    });
+    return res;
+  }) as Response['json'];
+  next();
+});
 
 // Deepcall Push Report Webhook — must respond plain text GODBLESSYOU (panel verify + reports).
 app.use('/api/webhooks/deepcall', deepcallWebhookRoutes);
@@ -173,6 +200,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       timestamp: new Date().toISOString(),
       actor: getActor(req)
     });
+
+    if (res.statusCode < 400 && isListCacheMutation(req.method, requestPath)) {
+      void bumpListCacheVersion();
+    }
   });
 
   next();
@@ -882,7 +913,7 @@ void sequelizeBootstrap.then(() => {
     // Meta Lead Ads: webhook queue + recovery sync. Sheet auto-sync is retired.
     startMetaLeadWebhookWorker();
     startMetaLeadAutoSyncCron();
-    // Deepcall: optional periodic pull of employees / groups / roles / call logs (env-gated)
+    // Deepcall: pull employees / groups / roles / call logs and add new calls to calling data
     startDeepcallSyncScheduler();
     // Pay Chrome launch and the Gmail TLS handshake now, not on the first approval email.
     void warmProposalPdfBrowser();

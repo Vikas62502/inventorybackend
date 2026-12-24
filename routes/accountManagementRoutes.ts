@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router, Request, Response, NextFunction } from 'express';
 import { authenticate } from '../middleware/authQuotation';
 import { downloadQuotationsExcel, getAccountManagementQuotations } from '../controllers/quotationController';
@@ -34,6 +35,7 @@ const authorizeAccountManagementPayments = (req: Request, res: Response, next: N
 
 router.use(authenticate);
 router.use(authorizeAccountManagementPayments);
+router.use(redisGetCache);
 
 router.get('/quotations', getAccountManagementQuotations);
 router.get('/payments/export', downloadQuotationsExcel);

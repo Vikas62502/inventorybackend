@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   createDealerRequest,
@@ -23,6 +24,7 @@ router.post('/', validate(createDealerRequestSchema), createDealerRequest);
 
 // Authenticated APIs
 router.use(authenticate);
+router.use(redisGetCache);
 
 // Admin default auto-assignment config
 router.get('/config/default-dealer', authorizeAdmin, getDefaultDealerAssignment);

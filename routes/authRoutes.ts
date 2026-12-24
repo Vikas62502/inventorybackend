@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
 import { login, getCurrentUser, forgotPassword, resetPassword, changePassword, getAgentDealerMapping } from '../controllers/authController';
 import { authenticate } from '../middleware/auth';
+import { redisGetCache } from '../middleware/redisGetCache';
 import { validate } from '../middleware/validate';
 import { loginSchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema } from '../validations/authValidations';
 
@@ -64,7 +65,7 @@ router.post('/login', validate(loginSchema), login);
  *       401:
  *         description: Unauthorized
  */
-router.get('/me', authenticate, getCurrentUser);
+router.get('/me', authenticate, redisGetCache, getCurrentUser);
 
 /**
  * @swagger
@@ -80,7 +81,7 @@ router.get('/me', authenticate, getCurrentUser);
  *       404:
  *         description: No dealer mapping found
  */
-router.get('/agent-dealer', authenticate, getAgentDealerMapping);
+router.get('/agent-dealer', authenticate, redisGetCache, getAgentDealerMapping);
 
 /**
  * @swagger

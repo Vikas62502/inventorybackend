@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import { authenticate } from '../middleware/authQuotation';
 import { requireAnyAccess } from '../utils/userAccess';
@@ -26,9 +27,11 @@ const authorizeDeepcall = requireAnyAccess(['admin', 'hr', 'calling_reports']);
 // Dealers work the calling queue (access key "quotation"), so they may place Click-to-Call.
 const authorizeClickToCall = requireAnyAccess(['admin', 'hr', 'quotation']);
 const authorizeAdminOrHr = requireAnyAccess(['admin', 'hr']);
+const authorizeDeepcallSync = requireAnyAccess(['admin', 'hr', 'calling_reports', 'quotation']);
 const authorizeAdmin = requireAnyAccess(['admin']);
 
 router.use(authenticate);
+router.use(redisGetCache);
 
 /**
  * @swagger
@@ -340,7 +343,7 @@ router.post('/click-to-call', authorizeClickToCall, clickToCall);
  *       409: { description: Already running }
  *       503: { description: Deepcall credentials not configured (DC_001) }
  */
-router.post('/sync', authorizeAdminOrHr, startSync);
+router.post('/sync', authorizeDeepcallSync, startSync);
 
 /**
  * @swagger

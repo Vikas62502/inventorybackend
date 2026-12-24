@@ -1,10 +1,11 @@
 import express, { Router } from 'express';
-import { login, refreshToken, logout, changePassword, resetPassword, forgotPassword } from '../controllers/quotationAuthController';
+import { login, refreshToken, logout, changePassword, resetPassword, forgotPassword, sendLoginOtpCode, verifyLoginOtpCode } from '../controllers/quotationAuthController';
 import { getAgentDealerMapping } from '../controllers/authController';
 import { authenticate } from '../middleware/authQuotation';
 import { authenticate as authenticateInventory } from '../middleware/auth';
+import { redisGetCache } from '../middleware/redisGetCache';
 import { validate } from '../middleware/validate';
-import { loginSchema, changePasswordSchema, resetPasswordSchema, forgotPasswordSchema } from '../validations/quotationAuthValidations';
+import { loginSchema, changePasswordSchema, resetPasswordSchema, forgotPasswordSchema, loginOtpSendSchema, loginOtpVerifySchema } from '../validations/quotationAuthValidations';
 
 const router: Router = express.Router();
 
@@ -51,6 +52,8 @@ const router: Router = express.Router();
  *                   message: Invalid username or password
  */
 router.post('/login', validate(loginSchema), login);
+router.post('/login-otp/send', validate(loginOtpSendSchema), sendLoginOtpCode);
+router.post('/login-otp/verify', validate(loginOtpVerifySchema), verifyLoginOtpCode);
 
 /**
  * @swagger
@@ -264,7 +267,7 @@ router.post('/reset-password', validate(resetPasswordSchema), resetPassword);
 router.post('/forgot-password', validate(forgotPasswordSchema), forgotPassword);
 
 /** Inventory agent → quotation dealer mapping (alias for stock-out / quotation dropdown). */
-router.get('/agent-dealer', authenticateInventory, getAgentDealerMapping);
+router.get('/agent-dealer', authenticateInventory, redisGetCache, getAgentDealerMapping);
 
 export default router;
 

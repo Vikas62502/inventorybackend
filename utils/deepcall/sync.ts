@@ -10,6 +10,7 @@ import {
   upsertGroups,
   upsertRoles
 } from './store';
+import { persistDeepcallCallReport } from './persistReport';
 import { DeepcallApiError, callDeepcall, isDeepcallConfigured } from './v2Client';
 
 export const SYNC_RESOURCES = ['employees', 'groups', 'roles', 'call-logs'] as const;
@@ -184,6 +185,20 @@ async function syncCallLogs(opts: SyncOptions): Promise<{ fetched: number; upser
     // A page with nothing new means the cursor / page param is not advancing — stop, don't loop.
     if (fresh.length === 0) break;
     upserted += await upsertCallLogs(fresh);
+    // Call logs also become calling-data reports so new DeepCall customers appear without a manual sync.
+    for (const row of fresh) {
+      try {
+        const callId = callLogIdOf(row);
+        const payload = row && typeof row === 'object' && !Array.isArray(row)
+          ? { ...(row as Record<string, unknown>), callId: callId || (row as Record<string, unknown>).callId }
+          : row;
+        await persistDeepcallCallReport(payload);
+      } catch (error) {
+        logWarn('Deepcall call log was stored but not added to calling data', {
+          message: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
 
     const total = num(result.json.cnt, 0);
     if (data.length < CALL_LOG_PAGE_SIZE || (total > 0 && seen.size >= total)) break;
@@ -259,12 +274,14 @@ export const syncInBackground = (resource: SyncResource, opts: SyncOptions = {})
 // ───────────────────────────── scheduler ─────────────────────────────
 
 /**
- * Optional periodic sync: DEEPCALL_SYNC_INTERVAL_MINUTES=N (0 / unset = off).
- * Staff and group lists change rarely; call logs re-pull the last 2 days each tick.
+ * Periodic DeepCall sync. Default every 5 minutes when credentials exist.
+ * Set DEEPCALL_SYNC_INTERVAL_MINUTES=0 to turn it off.
+ * Call logs re-pull the last 2 days and are imported into dealer calling data.
  */
 export function startDeepcallSyncScheduler(): void {
   void failStaleSyncRuns().catch(() => undefined);
-  const minutes = Number(process.env.DEEPCALL_SYNC_INTERVAL_MINUTES);
+  const raw = process.env.DEEPCALL_SYNC_INTERVAL_MINUTES;
+  const minutes = raw == null || String(raw).trim() === '' ? 5 : Number(raw);
   if (!Number.isFinite(minutes) || minutes <= 0) return;
   const intervalMs = Math.max(minutes, 1) * 60_000;
 
@@ -274,7 +291,7 @@ export function startDeepcallSyncScheduler(): void {
       logError('Deepcall scheduled sync failed', error)
     );
   };
-  setTimeout(tick, 60_000).unref();
+  setTimeout(tick, 15_000).unref();
   setInterval(tick, intervalMs).unref();
   logInfo('Deepcall sync scheduler enabled', { everyMinutes: minutes });
 }

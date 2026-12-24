@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   getAllStockReturns,
@@ -15,6 +16,7 @@ const router: Router = express.Router();
 
 // All routes require authentication
 router.use(authenticate);
+router.use(redisGetCache);
 
 /**
  * @swagger

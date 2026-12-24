@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import multer from 'multer';
 import { authenticate, authorizeBaldev } from '../middleware/authQuotation';
@@ -19,6 +20,7 @@ const upload = multer({
 
 router.use(authenticate);
 router.use(authorizeBaldev);
+router.use(redisGetCache);
 
 router.get('/quotations', getBaldevQueue);
 router.patch('/quotations/:quotationId/decision', validate(baldevDecisionSchema), baldevDecision);

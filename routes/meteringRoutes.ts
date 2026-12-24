@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import multer, { MulterError } from 'multer';
 import { authenticate, authorizeMetering } from '../middleware/authQuotation';
@@ -39,6 +40,7 @@ const METERING_DETAILS_FILE_FIELDS: multer.Field[] = [
 
 router.use(authenticate);
 router.use(authorizeMetering);
+router.use(redisGetCache);
 
 router.get('/quotations', getMeteringQueue);
 router.patch('/quotations/:quotationId/status', validate(meteringStatusSchema), meteringStatusUpdate);

@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import multer, { MulterError } from 'multer';
 import { getAssignedVisits, getVisitorStatistics } from '../controllers/visitorController';
@@ -107,12 +108,13 @@ const handleSingleVisitUploadMultipart = (
 
 // Assignable visitors for Schedule / Transfer (dealer or access:quotation).
 // FE also tries these when GET /dealers/visitors is missing.
-router.get('/assignable', authenticate, authorizeDealer, getVisitors);
-router.get('/', authenticate, authorizeDealer, getVisitors);
+router.get('/assignable', authenticate, authorizeDealer, redisGetCache, getVisitors);
+router.get('/', authenticate, authorizeDealer, redisGetCache, getVisitors);
 
 // Remaining visitor-app routes
 router.use(authenticate);
 router.use(authorizeVisitor);
+router.use(redisGetCache);
 
 /**
  * @swagger

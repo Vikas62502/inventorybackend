@@ -21,6 +21,24 @@ services:
     networks:
       - chairbord-network
 
+  # Redis list cache
+  redis:
+    image: redis:7-alpine
+    container_name: chairbord-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - chairbord-network
+    restart: unless-stopped
+
   # API Backend
   api:
     build:
@@ -44,6 +62,7 @@ services:
       LOKI_JOB_NAME: ${LOKI_JOB_NAME:-Solar_Inventory}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PROD_URL: ${PROD_URL:-https://api.chairbord.com}
+      REDIS_URL: redis://redis:6379
     ports:
       - "${APP_PORT:-3050}:3000"
     volumes:
@@ -52,6 +71,8 @@ services:
       - .env
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     command: >
       sh -c "
@@ -72,6 +93,8 @@ services:
 
 volumes:
   postgres_data:
+    driver: local
+  redis_data:
     driver: local
 
 networks:

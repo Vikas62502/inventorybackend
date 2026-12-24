@@ -18,6 +18,7 @@ export type DemapLeadRow = {
   city: string | null;
   state: string | null;
   dealerId: string | null;
+  dealerName: string | null;
   action: string | null;
   statusText: string | null;
   eligibility: DemapEligibility;
@@ -97,14 +98,40 @@ const inRange = (value: Date | string | null | undefined, range: DemapDateRange)
   return day >= range.fromDate && day <= range.toDate;
 };
 
-const loadOpenDemappedMobiles = async (): Promise<Set<string>> => {
+export const listOpenDemappedMobiles = async (): Promise<string[]> => {
   const rows = await sequelize.query<{ mobileNormalized: string }>(
     `SELECT "mobile_normalized" AS "mobileNormalized"
        FROM calling_lead_demaps
       WHERE "resumed_at" IS NULL`,
     { type: QueryTypes.SELECT }
   );
-  return new Set(rows.map((row) => String(row.mobileNormalized)));
+  return [...new Set(rows.map((row) => String(row.mobileNormalized || '')).filter(Boolean))];
+};
+
+const loadOpenDemappedMobiles = async (): Promise<Set<string>> => {
+  return new Set(await listOpenDemappedMobiles());
+};
+
+const loadLeadsByIdsOrMobiles = async (leadIds: string[], mobiles: string[]): Promise<LeadRecord[]> => {
+  const ids = [...new Set(leadIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  const phones = [...new Set(mobiles.map((mobile) => String(mobile || '').trim()).filter(Boolean))];
+  if (!ids.length && !phones.length) return [];
+  const clauses: string[] = [];
+  const replacements: Record<string, unknown> = {};
+  if (ids.length) {
+    clauses.push('id IN (:leadIds)');
+    replacements.leadIds = ids;
+  }
+  if (phones.length) {
+    clauses.push('"mobileNormalized" IN (:mobiles)');
+    replacements.mobiles = phones;
+  }
+  return sequelize.query<LeadRecord>(
+    `SELECT id, name, mobile, "mobileNormalized", city, state, "createdAt"
+       FROM calling_leads
+      WHERE ${clauses.join(' OR ')}`,
+    { replacements, type: QueryTypes.SELECT }
+  );
 };
 
 const loadLatestActions = async (leadIds: string[]): Promise<Map<string, HistoryRecord>> => {
@@ -152,7 +179,8 @@ const toRow = (
   lead: LeadRecord,
   assignment: AssignmentRecord | undefined,
   history: HistoryRecord | undefined,
-  eligibility: DemapEligibility
+  eligibility: DemapEligibility,
+  dealerName: string | null = null
 ): DemapLeadRow => ({
   id: lead.id,
   leadId: lead.id,
@@ -161,6 +189,7 @@ const toRow = (
   city: lead.city,
   state: lead.state,
   dealerId: assignment?.dealerId || null,
+  dealerName,
   action: history?.action || assignment?.action || null,
   statusText: history?.statusLabel || history?.statusReason || null,
   eligibility,
@@ -168,38 +197,110 @@ const toRow = (
   actionAt: asIso(history?.actionAt || assignment?.actionAt || null)
 });
 
+type DemapListRecord = LeadRecord & {
+  dealerId: string | null;
+  dealerName: string | null;
+  action: string | null;
+  statusLabel: string | null;
+  statusReason: string | null;
+  statusCategory: string | null;
+  reasonCategory: string | null;
+  callRemark: string | null;
+  actionAt: Date | string | null;
+  assignmentAction: string | null;
+  assignmentRemark: string | null;
+  assignmentActionAt: Date | string | null;
+  hasQuotation: boolean;
+};
+
 export const listDemapLeads = async (range: DemapDateRange): Promise<DemapLeadRow[]> => {
   const demapped = await loadOpenDemappedMobiles();
-  const leads = await sequelize.query<LeadRecord>(
-    `SELECT id, name, mobile, "mobileNormalized", city, state, "createdAt"
-       FROM calling_leads cl
-      WHERE ("createdAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
-         OR EXISTS (
-           SELECT 1 FROM calling_action_history h
-            WHERE h."leadId" = cl.id
-              AND (h."actionAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
-         )
-      ORDER BY "createdAt" DESC`,
+  const leads = await sequelize.query<DemapListRecord>(
+    `WITH range_leads AS (
+       SELECT cl.id, cl.name, cl.mobile, cl."mobileNormalized", cl.city, cl.state, cl."createdAt"
+         FROM calling_leads cl
+        WHERE (cl."createdAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
+           OR EXISTS (
+             SELECT 1 FROM calling_action_history h
+              WHERE h."leadId" = cl.id
+                AND (h."actionAt" AT TIME ZONE 'Asia/Kolkata')::date BETWEEN :fromDate AND :toDate
+           )
+     ),
+     latest AS (
+       SELECT DISTINCT ON (h."leadId")
+              h."leadId", h.action, h."statusLabel", h."statusReason", h."statusCategory",
+              h."reasonCategory", h."callRemark", h."actionAt"
+         FROM calling_action_history h
+         JOIN range_leads r ON r.id = h."leadId"
+        ORDER BY h."leadId", h."actionAt" DESC
+     )
+     SELECT r.id, r.name, r.mobile, r."mobileNormalized", r.city, r.state, r."createdAt",
+            a."dealerId",
+            NULLIF(TRIM(CONCAT(COALESCE(d."firstName", ''), ' ', COALESCE(d."lastName", ''))), '') AS "dealerName",
+            l.action, l."statusLabel", l."statusReason", l."statusCategory", l."reasonCategory", l."callRemark", l."actionAt",
+            a.action AS "assignmentAction", a."callRemark" AS "assignmentRemark", a."actionAt" AS "assignmentActionAt",
+            (q.calling_lead_id IS NOT NULL) AS "hasQuotation"
+       FROM range_leads r
+       LEFT JOIN latest l ON l."leadId" = r.id
+       LEFT JOIN dealer_lead_assignments a ON a."leadId" = r.id
+       LEFT JOIN dealers d ON d.id = a."dealerId"
+       LEFT JOIN (
+         SELECT DISTINCT calling_lead_id FROM quotations WHERE calling_lead_id IS NOT NULL
+       ) q ON q.calling_lead_id = r.id
+      ORDER BY r.name ASC`,
     { replacements: { fromDate: range.fromDate, toDate: range.toDate }, type: QueryTypes.SELECT }
   );
-  const candidates = leads.filter((lead) => !demapped.has(String(lead.mobileNormalized)));
-  const leadIds = candidates.map((lead) => String(lead.id));
-  const [history, assignments, quotations] = await Promise.all([
-    loadLatestActions(leadIds),
-    loadAssignments(leadIds),
-    loadQuotationLeadIds(leadIds)
-  ]);
 
   const rows: DemapLeadRow[] = [];
-  for (const lead of candidates) {
-    const latest = history.get(String(lead.id));
-    const assignment = assignments.get(String(lead.id));
-    const dated = inRange(lead.createdAt, range) || inRange(latest?.actionAt || assignment?.actionAt, range);
+  for (const lead of leads) {
+    if (demapped.has(String(lead.mobileNormalized))) continue;
+    const history = lead.action || lead.statusLabel || lead.callRemark
+      ? {
+          leadId: lead.id,
+          action: lead.action,
+          statusLabel: lead.statusLabel,
+          statusReason: lead.statusReason,
+          statusCategory: lead.statusCategory,
+          reasonCategory: lead.reasonCategory,
+          callRemark: lead.callRemark,
+          actionAt: lead.actionAt
+        }
+      : undefined;
+    const assignment = lead.dealerId || lead.assignmentAction || lead.assignmentRemark
+      ? {
+          leadId: lead.id,
+          dealerId: lead.dealerId || '',
+          assignedBy: '',
+          status: '',
+          action: lead.assignmentAction,
+          callRemark: lead.assignmentRemark,
+          nextFollowUpAt: null,
+          actionAt: lead.assignmentActionAt,
+          followUpStage: null
+        }
+      : undefined;
+    const dated = inRange(lead.createdAt, range) || inRange(history?.actionAt || assignment?.actionAt, range);
     if (!dated) continue;
-    const eligibility = classifyDemapEligibility(latest || assignment || null, quotations.has(String(lead.id)));
+    const eligibility = classifyDemapEligibility(history || assignment || null, Boolean(lead.hasQuotation));
     if (!isDemapEligible(eligibility)) continue;
-    rows.push(toRow(lead, assignment, latest, eligibility));
+    rows.push(toRow(lead, assignment, history, eligibility, lead.dealerName || null));
   }
+  return rows;
+};
+
+let demapListCache: { key: string; at: number; rows: DemapLeadRow[] } | null = null;
+
+export const clearDemapListCache = (): void => {
+  demapListCache = null;
+};
+
+export const listDemapLeadsCached = async (range: DemapDateRange): Promise<DemapLeadRow[]> => {
+  const key = `${range.fromDate}:${range.toDate}`;
+  if (demapListCache && demapListCache.key === key && Date.now() - demapListCache.at < 120000) {
+    return demapListCache.rows;
+  }
+  const rows = await listDemapLeads(range);
+  demapListCache = { key, at: Date.now(), rows };
   return rows;
 };
 
@@ -238,21 +339,48 @@ export class DemapNotEligibleError extends Error {
 export const demapLeads = async (request: DemapRequest): Promise<{ demapped: number; leadIds: string[] }> => {
   let targets: DemapLeadRow[];
   if (request.leadIds.length || request.mobiles.length) {
-    const pool = await listAllEligibleOrBlocked();
+    const leads = await loadLeadsByIdsOrMobiles(request.leadIds, request.mobiles);
+    const leadIds = leads.map((lead) => String(lead.id));
+    const [history, assignments, quotations] = await Promise.all([
+      loadLatestActions(leadIds),
+      loadAssignments(leadIds),
+      loadQuotationLeadIds(leadIds)
+    ]);
+    const pool = leads.map((lead) => {
+      const latest = history.get(String(lead.id));
+      const assignment = assignments.get(String(lead.id));
+      const eligibility = classifyDemapEligibility(latest || assignment || null, quotations.has(String(lead.id)));
+      return toRow(lead, assignment, latest, eligibility);
+    });
     const poolById = new Map(pool.map((row) => [row.leadId, row]));
-    const poolByMobile = new Map(pool.map((row) => [row.mobile, row]));
+    const poolByMobile = new Map<string, DemapLeadRow>();
+    for (const row of pool) {
+      const key = normalizeDemapMobile(row.mobile);
+      if (key) poolByMobile.set(key, row);
+    }
     const selected: DemapLeadRow[] = [];
     const blocked: string[] = [];
+    const addSelected = (row: DemapLeadRow) => {
+      if (!selected.some((item) => item.leadId === row.leadId)) selected.push(row);
+    };
 
-    for (const id of request.leadIds) {
-      const row = poolById.get(id);
-      if (!row || !isDemapEligible(row.eligibility)) blocked.push(row?.mobile || id);
-      else selected.push(row);
+    if (request.leadIds.length) {
+      for (const id of request.leadIds) {
+        const row = poolById.get(id);
+        if (!row || !isDemapEligible(row.eligibility)) blocked.push(row?.mobile || id);
+        else addSelected(row);
+      }
     }
-    for (const mobile of request.mobiles) {
-      const row = poolByMobile.get(mobile);
-      if (!row || !isDemapEligible(row.eligibility)) blocked.push(mobile);
-      else if (!selected.some((item) => item.leadId === row.leadId)) selected.push(row);
+    if (request.mobiles.length) {
+      for (const mobile of request.mobiles) {
+        const row = poolByMobile.get(mobile);
+        if (!row) {
+          if (!request.leadIds.length) blocked.push(mobile);
+          continue;
+        }
+        if (!isDemapEligible(row.eligibility)) blocked.push(mobile);
+        else addSelected(row);
+      }
     }
     if (blocked.length) throw new DemapNotEligibleError([...new Set(blocked)]);
     targets = selected;
@@ -297,27 +425,8 @@ export const demapLeads = async (request: DemapRequest): Promise<{ demapped: num
     }
   });
 
+  clearDemapListCache();
   return { demapped: targets.length, leadIds };
-};
-
-/** When POST sends ids without a date, still judge the latest action. */
-const listAllEligibleOrBlocked = async (): Promise<DemapLeadRow[]> => {
-  const leads = await sequelize.query<LeadRecord>(
-    `SELECT id, name, mobile, "mobileNormalized", city, state, "createdAt" FROM calling_leads`,
-    { type: QueryTypes.SELECT }
-  );
-  const leadIds = leads.map((lead) => String(lead.id));
-  const [history, assignments, quotations] = await Promise.all([
-    loadLatestActions(leadIds),
-    loadAssignments(leadIds),
-    loadQuotationLeadIds(leadIds)
-  ]);
-  return leads.map((lead) => {
-    const latest = history.get(String(lead.id));
-    const assignment = assignments.get(String(lead.id));
-    const eligibility = classifyDemapEligibility(latest || assignment || null, quotations.has(String(lead.id)));
-    return toRow(lead, assignment, latest, eligibility);
-  });
 };
 
 export const findOpenDemappedMobiles = async (mobiles: string[]): Promise<Set<string>> => {

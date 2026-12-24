@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import multer, { MulterError } from 'multer';
 import {
@@ -485,11 +486,13 @@ router.get(
   '/customer-by-phone',
   authenticateInventoryOrQuotation,
   authorizeQuotationCustomerByPhone,
+  redisGetCache,
   getQuotationCustomerByPhone
 );
 
 // All routes require authentication
 router.use(authenticate);
+router.use(redisGetCache);
 
 // Read operations (GET) allow dealers, admins, and visitors
 // Write operations (POST, PATCH) require dealer/admin only

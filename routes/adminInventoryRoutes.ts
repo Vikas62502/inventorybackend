@@ -1,3 +1,4 @@
+import { redisGetCache } from '../middleware/redisGetCache';
 import express, { Router } from 'express';
 import {
   getAllAdminInventory,
@@ -16,6 +17,7 @@ const router: Router = express.Router();
 
 // All routes require authentication
 router.use(authenticate);
+router.use(redisGetCache);
 
 // Get routes - accessible by all authenticated users
 router.get('/', getAllAdminInventory);

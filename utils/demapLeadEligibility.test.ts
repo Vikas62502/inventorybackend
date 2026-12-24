@@ -21,6 +21,20 @@ describe('demap eligibility (§120)', () => {
       classifyDemapEligibility({ action: 'called', statusCategory: 'part_4_rejection_lost', statusLabel: 'Lost Lead' }),
       'not_interested'
     );
+    assert.equal(classifyDemapEligibility({ action: 'called', statusLabel: 'Price Too High' }), 'not_interested');
+    assert.equal(
+      classifyDemapEligibility({
+        action: 'called',
+        statusLabel: 'Low Electricity Bill',
+        reasonCategory: 'interested'
+      }),
+      'not_interested'
+    );
+    assert.equal(classifyDemapEligibility({ action: 'called', statusLabel: 'already install solar' }), 'not_interested');
+    assert.equal(
+      classifyDemapEligibility({ action: 'called', statusCategory: 'call_connectivity', statusLabel: 'Ringing' }),
+      'not_connected'
+    );
   });
 
   it('blocks follow-up, interested, and leads that already have a quotation', () => {

@@ -42,6 +42,19 @@ const actorOf = (req: Request): string | null => {
   return a?.id == null ? null : String(a.id);
 };
 
+const accessOf = (req: Request): string[] => {
+  const raw = (req.user as { access?: unknown } | undefined)?.access ?? (req.dealer as { access?: unknown } | undefined)?.access;
+  return Array.isArray(raw) ? raw.map((item) => String(item)) : [];
+};
+
+const canRunFullDeepcallSync = (req: Request): boolean => {
+  const access = accessOf(req);
+  const role = String((req.user as { role?: unknown } | undefined)?.role ?? (req.dealer as { role?: unknown } | undefined)?.role ?? '');
+  return access.includes('admin') || access.includes('hr') || role === 'admin' || role === 'super-admin' || role === 'hr';
+};
+
+let lastCallLogSyncAt = 0;
+
 type Where = { sql: string; bind: unknown[] };
 const where = (): { clauses: string[]; bind: unknown[]; add: (clause: string, value: unknown) => void; build: () => Where } => {
   const clauses: string[] = [];
@@ -86,7 +99,9 @@ export const startSync = async (req: Request, res: Response): Promise<void> => {
   const body = (req.body ?? {}) as Record<string, unknown>;
 
   let resources: SyncResource[] = [...SYNC_RESOURCES];
-  if (body.resources != null) {
+  if (!canRunFullDeepcallSync(req)) {
+    resources = ['call-logs'];
+  } else if (body.resources != null) {
     if (!Array.isArray(body.resources) || body.resources.length === 0) {
       sendError(res, 400, 'VAL_001', `resources must be a non-empty array of: ${SYNC_RESOURCES.join(', ')}`);
       return;
@@ -127,6 +142,18 @@ export const startSync = async (req: Request, res: Response): Promise<void> => {
     sendError(res, 409, 'DC_409', `Sync already running for: ${busy.join(', ')}`);
     return;
   }
+
+  // Calling Data and the DeepCall screen ask for a pull while they stay open. Reuse a recent pull.
+  if (
+    !flag(body.wait) &&
+    resources.length === 1 &&
+    resources[0] === 'call-logs' &&
+    Date.now() - lastCallLogSyncAt < 60_000
+  ) {
+    res.status(202).json({ success: true, data: { started: [], message: 'DeepCall sync already ran in the last minute.' } });
+    return;
+  }
+  if (resources.includes('call-logs')) lastCallLogSyncAt = Date.now();
 
   try {
     if (flag(body.wait)) {

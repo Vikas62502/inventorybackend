@@ -24,6 +24,7 @@ import SubvendorBill from './SubvendorBill';
 import OfficeOutsideRecord from './OfficeOutsideRecord';
 import OfficeOutsideLedger from './OfficeOutsideLedger';
 import ApprovalOtp from './ApprovalOtp';
+import LoginOtp from './LoginOtp';
 import UserNotification from './UserNotification';
 
 // ================================================================================
@@ -152,6 +153,7 @@ export {
   OfficeOutsideRecord,
   OfficeOutsideLedger,
   ApprovalOtp,
+  LoginOtp,
   UserNotification
 };
 

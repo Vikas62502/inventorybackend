@@ -18,6 +18,11 @@ const getSmsConfig = () => ({
   templateId2fa: env('DLT_TEMPLATE_ID_2FA_AUTH')
 });
 
+export const smsConfigured = (): boolean => {
+  const { smsUrl, apiKey, senderId, templateId2fa } = getSmsConfig();
+  return Boolean(smsUrl && apiKey && senderId && templateId2fa);
+};
+
 const getTemplates = (): Record<SmsTemplateId, SmsTemplate> => {
   const { templateId2fa } = getSmsConfig();
   return {
