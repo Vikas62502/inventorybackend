@@ -25,6 +25,10 @@ import {
   getDealerNotConnectedActions
 } from '../controllers/callingLeadController';
 import { authenticate, authorizeDealer } from '../middleware/authQuotation';
+import {
+  getMyDealerDueStatement,
+  prepareMyDealerDueStatement
+} from '../controllers/dealerDueStatementController';
 import { getMyDealerOfficeStatus } from '../controllers/dealerOfficeOtherExpenseController';
 import { validate } from '../middleware/validate';
 import { registerDealerSchema, updateDealerSchema } from '../validations/dealerValidations';
@@ -360,6 +364,9 @@ router.patch('/me/lead-queue/:leadId/action', validate(dealerLeadActionSchema), 
 /** Dealer dashboard: same behavior as `PATCH /api/visits/:visitId/reschedule` (frontend fallbacks). */
 router.patch('/visits/:visitId/reschedule', validate(rescheduleVisitSchema), rescheduleVisit);
 router.patch('/me/visits/:visitId/reschedule', validate(rescheduleVisitSchema), rescheduleVisit);
+
+router.get('/me/due-statement', getMyDealerDueStatement);
+router.post('/me/due-statement', prepareMyDealerDueStatement);
 
 export default router;
 

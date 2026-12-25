@@ -1452,6 +1452,34 @@ const ensureVisitOptionalQuotationColumns = async (): Promise<void> => {
   }
 };
 
+/** Daily dealer due statement: one locked link per dealer per date. */
+const ensureDealerDueStatementsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS dealer_due_statements (
+        id VARCHAR(50) PRIMARY KEY,
+        dealer_id VARCHAR(50) NOT NULL,
+        statement_date DATE NOT NULL,
+        token VARCHAR(80) NOT NULL UNIQUE,
+        dealer_name VARCHAR(160) NOT NULL,
+        dealer_mobile VARCHAR(20) NULL,
+        snapshot JSONB NOT NULL,
+        whatsapp_status VARCHAR(40) NULL,
+        whatsapp_sent_at TIMESTAMPTZ NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (dealer_id, statement_date)
+      );
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS dealer_due_statements_dealer_date_idx ON dealer_due_statements (dealer_id, statement_date);'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure dealer_due_statements table', { message });
+  }
+};
+
 /** §120 — demapped calling leads keep a journey snapshot until CSV re-upload resumes them. */
 const ensureCallingLeadDemapsTable = async (): Promise<void> => {
   try {
@@ -1661,6 +1689,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureCallingLeadDemapsTable();
     await ensureCallingLeadDemapHistoryTable();
     await ensureDemapListIndexes();
+    await ensureDealerDueStatementsTable();
     logger.info('PostgreSQL database connected successfully');
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

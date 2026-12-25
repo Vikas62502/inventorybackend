@@ -90,6 +90,7 @@ import {
 } from '../middleware/authQuotation';
 import { getDemapHistory, getDemapLeads, postDemapLeads } from '../controllers/demapLeadController';
 import { requireAdminAccess, requireAnyAccess } from '../utils/userAccess';
+import { dispatchDealerDueStatements, previewDealerDueStatements } from '../controllers/dealerDueStatementController';
 import { validate } from '../middleware/validate';
 import { handleInstallerMultipart, handleSingleInstallerUploadMultipart } from './installerRoutes';
 import { installerUploadDocuments, meteringStatusUpdate, uploadInstallerDocument } from '../controllers/workflowController';
@@ -851,6 +852,10 @@ router.put('/visitors/:visitorId/password', validate(updateVisitorPasswordSchema
  *       - bearerAuth: []
  */
 router.delete('/visitors/:visitorId', deleteVisitor);
+
+/** Daily dealer due statements. Preview lists dealers with remaining above zero. WhatsApp is sent only when sendWhatsApp is true. */
+router.post('/dealer-due-statements/preview', previewDealerDueStatements);
+router.post('/dealer-due-statements/dispatch', dispatchDealerDueStatements);
 
 export default router;
 

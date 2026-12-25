@@ -11,6 +11,8 @@ import { sequelizeBootstrap } from './config/sequelizeBootstrap';
 import sequelize from './config/database';
 import { attachRealtimeServer, closeRealtimeServer, emitLiveUiMutation } from './utils/realtime';
 import { startMetaLeadAutoSyncCron } from './utils/metaLeadAutoSyncCron';
+import { startDealerDueStatementCron } from './utils/dealerDueStatementCron';
+import dealerDueStatementRoutes from './routes/dealerDueStatementRoutes';
 import { createGracefulShutdown } from './utils/gracefulShutdown';
 import {
   startMetaLeadWebhookWorker,
@@ -215,6 +217,7 @@ app.use('/api/inventory-auth', authRoutes); // /api/inventory-auth/login for Inv
 
 // API Routes (Quotation System) - Universal login endpoint
 app.use('/api/auth', quotationAuthRoutes); // /api/auth/login works for BOTH systems (checks dealers/visitors first, then users)
+app.use('/api/public/dealer-due-statements', dealerDueStatementRoutes);
 app.use('/api/dealers', dealerRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/quotations', quotationRoutes);
@@ -916,6 +919,7 @@ void sequelizeBootstrap.then(() => {
     startMetaLeadAutoSyncCron();
     // Deepcall: pull employees / groups / roles / call logs and add new calls to calling data
     startDeepcallSyncScheduler();
+    startDealerDueStatementCron();
     // Pay Chrome launch and the Gmail TLS handshake now, not on the first approval email.
     void warmProposalPdfBrowser();
     void warmApprovalMailer();
