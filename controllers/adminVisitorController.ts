@@ -107,6 +107,7 @@ export const createVisitor = async (req: Request, res: Response): Promise<void> 
       emailVerified: req.body.emailVerified === true,
       isActive: req.body.isActive !== false,
       ...(permPatch.officeLocation !== undefined ? { officeLocation: permPatch.officeLocation } : {}),
+      ...(permPatch.divisionAccess !== undefined ? { divisionAccess: permPatch.divisionAccess } : {}),
       ...(permPatch.moduleFieldPermissions !== undefined
         ? {
             moduleFieldPermissions: serializeModuleFieldPermissionsForApi(
@@ -404,6 +405,7 @@ export const updateVisitor = async (req: Request, res: Response): Promise<void> 
     if (emailVerified !== undefined) updateData.emailVerified = emailVerified;
     if (accessParse.access) updateData.access = accessParse.access;
     if (permPatch.officeLocation !== undefined) updateData.officeLocation = permPatch.officeLocation;
+    if (permPatch.divisionAccess !== undefined) updateData.divisionAccess = permPatch.divisionAccess;
     if (permPatch.moduleFieldPermissions !== undefined) {
       updateData.moduleFieldPermissions = serializeModuleFieldPermissionsForApi(
         permPatch.moduleFieldPermissions

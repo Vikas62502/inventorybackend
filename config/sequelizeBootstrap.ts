@@ -1452,6 +1452,56 @@ const ensureVisitOptionalQuotationColumns = async (): Promise<void> => {
   }
 };
 
+/** Divisions such as Jaipur, Ajmer, and Chomu, plus per-user Accounts division access. */
+const ensureDivisionsAndAccess = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS divisions (
+        id VARCHAR(50) PRIMARY KEY,
+        name VARCHAR(64) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS divisions_name_lower_idx ON divisions (lower(name));
+    `);
+    for (const name of ['Jaipur', 'Ajmer', 'Chomu']) {
+      await sequelize.query(
+        `INSERT INTO divisions (id, name)
+         SELECT :id, :name
+         WHERE NOT EXISTS (SELECT 1 FROM divisions WHERE lower(name) = lower(:name))`,
+        { replacements: { id: `division-${name.toLowerCase()}`, name } }
+      );
+    }
+
+    const widenOffice = async (table: string) => {
+      const camel = await tableColumnMeta(table, 'officeLocation');
+      const snake = camel ? null : await tableColumnMeta(table, 'office_location');
+      const column = camel ? 'officeLocation' : snake ? 'office_location' : null;
+      const meta = camel || snake;
+      if (!column || !meta) return;
+      if (meta.character_maximum_length != null && meta.character_maximum_length < 64) {
+        await sequelize.query(`ALTER TABLE ${table} ALTER COLUMN "${column}" TYPE VARCHAR(64)`);
+      }
+    };
+    await widenOffice('quotations');
+    await widenOffice('dealers');
+    await widenOffice('visitors');
+    await widenOffice('account_managers');
+
+    for (const table of ['dealers', 'visitors', 'account_managers']) {
+      await addColumnIfMissing(
+        table,
+        'divisionAccess',
+        `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "divisionAccess" VARCHAR(16) NOT NULL DEFAULT 'everyone'`
+      );
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure divisions and division access', { message });
+  }
+};
+
 /** Daily dealer due statement: one locked link per dealer per date. */
 const ensureDealerDueStatementsTable = async (): Promise<void> => {
   try {
@@ -1690,6 +1740,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureCallingLeadDemapHistoryTable();
     await ensureDemapListIndexes();
     await ensureDealerDueStatementsTable();
+    await ensureDivisionsAndAccess();
     logger.info('PostgreSQL database connected successfully');
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

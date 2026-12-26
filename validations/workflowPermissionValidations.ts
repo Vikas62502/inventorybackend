@@ -68,11 +68,14 @@ export const moduleFieldPermissionsSchema = z
 
 export const workflowPermissionFieldsSchema = {
   officeLocation: z
-    .preprocess((v) => (v === '' ? null : v), z.enum(['Jaipur', 'Ajmer', 'Chomu']).nullable())
+    .preprocess((v) => (v === '' ? null : v), z.string().trim().min(1).max(64).nullable())
     .optional(),
   office_location: z
-    .preprocess((v) => (v === '' ? null : v), z.enum(['Jaipur', 'Ajmer', 'Chomu']).nullable())
+    .preprocess((v) => (v === '' ? null : v), z.string().trim().min(1).max(64).nullable())
     .optional(),
+  division: z.string().trim().min(1).max(64).optional(),
+  divisionAccess: z.enum(['none', 'everyone', 'selected', 'select', 'select_one']).optional(),
+  division_access: z.enum(['none', 'everyone', 'selected', 'select', 'select_one']).optional(),
   moduleFieldPermissions: moduleFieldPermissionsSchema,
   modulePermissions: moduleFieldPermissionsSchema,
   module_permissions: moduleFieldPermissionsSchema

@@ -874,6 +874,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
             id: q.id,
             dealerId: q.dealerId,
             dealer_id: q.dealerId,
+            division: (q as any).officeLocation ?? null,
             dealer: qAny.dealer ? {
               id: qAny.dealer.id,
               firstName: qAny.dealer.firstName,
@@ -2291,6 +2292,29 @@ export const updateQuotationFileLogin = async (req: Request, res: Response): Pro
     updatePayload.fileSubsidyChequeDetails =
       chequeRaw && (paymentType === 'cash' || paymentType === 'mix') ? chequeRaw : null;
 
+    if (isAdmin) {
+      const { findDivision, normalizeDivisionName } = await import('../utils/divisions');
+      const requested = normalizeDivisionName(
+        body.division ?? body.officeLocation ?? body.office_location
+      );
+      if (!requested) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VAL_010', message: 'Division is required for file login' }
+        });
+        return;
+      }
+      const division = await findDivision(requested);
+      if (!division) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VAL_011', message: 'Division is not in the list. Add it first.' }
+        });
+        return;
+      }
+      updatePayload.officeLocation = division;
+    }
+
     await quotation.update(updatePayload);
     await quotation.reload();
     const plain = quotation.get({ plain: true }) as unknown as Record<string, unknown>;
@@ -2308,7 +2332,10 @@ export const updateQuotationFileLogin = async (req: Request, res: Response): Pro
           ? new Date(plain.fileLoginAt as Date).toISOString()
           : null,
         fileLoginDealerEditAccess: Boolean(plain.fileLoginDealerEditAccess),
-        file_login_dealer_edit_access: Boolean(plain.fileLoginDealerEditAccess)
+        file_login_dealer_edit_access: Boolean(plain.fileLoginDealerEditAccess),
+        officeLocation: plain.officeLocation ?? null,
+        office_location: plain.officeLocation ?? null,
+        division: plain.officeLocation ?? null
       }
     });
 
@@ -2484,6 +2511,7 @@ export const getAdminQuotationById = async (req: Request, res: Response): Promis
         id: quotation.id,
         dealerId: quotation.dealerId,
         dealer_id: quotation.dealerId,
+        division: (quotation as any).officeLocation ?? null,
         status: quotation.status,
         systemType: quotation.systemType,
         ...productFields,
@@ -2805,6 +2833,7 @@ export const updateDealer = async (req: Request, res: Response): Promise<void> =
       return;
     }
     if (permPatch.officeLocation !== undefined) updateData.officeLocation = permPatch.officeLocation;
+    if (permPatch.divisionAccess !== undefined) updateData.divisionAccess = permPatch.divisionAccess;
     if (permPatch.moduleFieldPermissions !== undefined) {
       // §AV — persist normalized Field access object (SPA sends full module map).
       updateData.moduleFieldPermissions = serializeModuleFieldPermissionsForApi(

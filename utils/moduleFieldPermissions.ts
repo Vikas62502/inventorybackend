@@ -2,9 +2,11 @@ import { Request, Response } from 'express';
 import { AccountManager } from '../models';
 import { Dealer, Visitor } from '../models/index-quotation';
 import { AccessKey, canAccessSection, hasAdminPanelAccess } from './userAccess';
+import { divisionFieldsForApi, normalizeDivisionAccess, type DivisionAccess } from './divisions';
+
 
 export const OFFICE_LOCATIONS = ['Jaipur', 'Ajmer', 'Chomu'] as const;
-export type OfficeLocation = (typeof OFFICE_LOCATIONS)[number];
+export type OfficeLocation = string;
 
 export type WorkflowModuleKey =
   | 'accounts'
@@ -88,9 +90,12 @@ const normalizeLevel = (raw: unknown): ModulePermissionLevel => {
 };
 
 export const normalizeOfficeLocation = (raw: unknown): OfficeLocation | null => {
-  const s = String(raw ?? '').trim();
-  if (!s) return null;
-  return (OFFICE_LOCATIONS as readonly string[]).includes(s) ? (s as OfficeLocation) : null;
+  const s = String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (!s || s.length > 64) return null;
+  const known = (OFFICE_LOCATIONS as readonly string[]).find((loc) => loc.toLowerCase() === s.toLowerCase());
+  return known || s;
 };
 
 export const normalizeModulePermissionRule = (raw: unknown): ModulePermissionRule => {
@@ -161,7 +166,7 @@ export const parseOfficeLocationFromBody = (body: Record<string, unknown>): Offi
   if (raw === null || raw === '') return null;
   const normalized = normalizeOfficeLocation(raw);
   if (!normalized) {
-    throw new Error('officeLocation must be Jaipur, Ajmer, Chomu, or null');
+    throw new Error('Division name is required');
   }
   return normalized;
 };
@@ -190,6 +195,7 @@ export const workflowPermissionFieldsForApi = (row: Record<string, unknown>) => 
   return {
     officeLocation,
     office_location: officeLocation,
+    ...divisionFieldsForApi({ ...row, officeLocation }),
     moduleFieldPermissions,
     modulePermissions: moduleFieldPermissions,
     module_permissions: moduleFieldPermissions
@@ -475,40 +481,44 @@ const isViewerAdmin = (req: Request): boolean => {
 
 export const buildWorkflowPermissionContext = async (
   req: Request
-): Promise<ModulePermissionContext & { moduleFieldPermissions: ModuleFieldPermissions }> => {
+): Promise<ModulePermissionContext & { moduleFieldPermissions: ModuleFieldPermissions; divisionAccess: DivisionAccess }> => {
   const userId = req.user?.id || req.dealer?.id || req.visitor?.id || '';
   const username = req.user?.username || req.dealer?.username || req.visitor?.username || '';
   const viewerIsAdmin = isViewerAdmin(req);
 
   let officeLocation: OfficeLocation | null = null;
   let moduleFieldPermissions: ModuleFieldPermissions = {};
+  let divisionAccess: DivisionAccess = 'everyone';
 
   if (req.dealer?.id) {
     const dealer = await Dealer.findByPk(req.dealer.id, {
-      attributes: ['officeLocation', 'moduleFieldPermissions', 'role']
+      attributes: ['officeLocation', 'moduleFieldPermissions', 'role', 'divisionAccess']
     });
     if (dealer) {
       officeLocation = normalizeOfficeLocation((dealer as any).officeLocation);
+      divisionAccess = normalizeDivisionAccess((dealer as any).divisionAccess);
       moduleFieldPermissions = serializeModuleFieldPermissionsForApi(
         (dealer as any).moduleFieldPermissions
       );
     }
   } else if (req.visitor?.id) {
     const visitor = await Visitor.findByPk(req.visitor.id, {
-      attributes: ['officeLocation', 'moduleFieldPermissions']
+      attributes: ['officeLocation', 'moduleFieldPermissions', 'divisionAccess']
     });
     if (visitor) {
       officeLocation = normalizeOfficeLocation((visitor as any).officeLocation);
+      divisionAccess = normalizeDivisionAccess((visitor as any).divisionAccess);
       moduleFieldPermissions = serializeModuleFieldPermissionsForApi(
         (visitor as any).moduleFieldPermissions
       );
     }
   } else if (req.user?.id) {
     const am = await AccountManager.findByPk(req.user.id, {
-      attributes: ['officeLocation', 'moduleFieldPermissions']
+      attributes: ['officeLocation', 'moduleFieldPermissions', 'divisionAccess']
     });
     if (am) {
       officeLocation = normalizeOfficeLocation((am as any).officeLocation);
+      divisionAccess = normalizeDivisionAccess((am as any).divisionAccess);
       moduleFieldPermissions = serializeModuleFieldPermissionsForApi(
         (am as any).moduleFieldPermissions
       );
@@ -519,6 +529,7 @@ export const buildWorkflowPermissionContext = async (
     userId,
     username,
     officeLocation,
+    divisionAccess,
     viewerIsAdmin,
     moduleFieldPermissions
   };

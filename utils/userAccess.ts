@@ -4,6 +4,7 @@ import {
   workflowPermissionFieldsForApi
 } from './moduleFieldPermissions';
 import { normalizeDealerAddress, stripFlatAddressFields } from './userAddress';
+import { normalizeDivisionAccess } from './divisions';
 
 export { normalizeDealerAddress } from './userAddress';
 
@@ -246,13 +247,30 @@ export const parseAccessFromBody = (body: Record<string, unknown>): {
 
 export const parseWorkflowPermissionPatchFromBody = (
   body: Record<string, unknown>
-): { officeLocation?: string | null; moduleFieldPermissions?: Record<string, unknown> } | { error: string } => {
-  const patch: { officeLocation?: string | null; moduleFieldPermissions?: Record<string, unknown> } = {};
+): {
+  officeLocation?: string | null;
+  divisionAccess?: 'none' | 'everyone' | 'selected';
+  moduleFieldPermissions?: Record<string, unknown>;
+} | { error: string } => {
+  const patch: {
+    officeLocation?: string | null;
+    divisionAccess?: 'none' | 'everyone' | 'selected';
+    moduleFieldPermissions?: Record<string, unknown>;
+  } = {};
   try {
-    const office = parseOfficeLocationFromBody(body);
+    const office = parseOfficeLocationFromBody({
+      ...body,
+      officeLocation: body.officeLocation ?? body.office_location ?? body.division
+    });
     if (office !== undefined) patch.officeLocation = office;
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'Invalid officeLocation' };
+  }
+  if (body.divisionAccess !== undefined || body.division_access !== undefined) {
+    patch.divisionAccess = normalizeDivisionAccess(body.divisionAccess ?? body.division_access);
+    if (patch.divisionAccess === 'selected' && !patch.officeLocation) {
+      return { error: 'Select one division' };
+    }
   }
   try {
     const perms = parseModuleFieldPermissionsFromBody(body);

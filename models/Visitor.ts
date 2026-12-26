@@ -13,6 +13,7 @@ interface VisitorAttributes {
   /** Dashboard section keys */
   access?: string[] | null;
   officeLocation?: string | null;
+  divisionAccess?: string | null;
   moduleFieldPermissions?: Record<string, unknown> | null;
   gender?: string | null;
   dateOfBirth?: Date | string | null;
@@ -43,6 +44,7 @@ class Visitor extends Model<VisitorAttributes, VisitorCreationAttributes> implem
   public employeeId!: string | null;
   public access!: string[] | null;
   public officeLocation!: string | null;
+  public divisionAccess!: string | null;
   public moduleFieldPermissions!: Record<string, unknown> | null;
   public gender!: string | null;
   public dateOfBirth!: Date | string | null;
@@ -103,8 +105,13 @@ Visitor.init(
       defaultValue: []
     },
     officeLocation: {
-      type: DataTypes.STRING(32),
+      type: DataTypes.STRING(64),
       allowNull: true
+    },
+    divisionAccess: {
+      type: DataTypes.STRING(16),
+      allowNull: false,
+      defaultValue: 'everyone'
     },
     moduleFieldPermissions: {
       type: DataTypes.JSONB,

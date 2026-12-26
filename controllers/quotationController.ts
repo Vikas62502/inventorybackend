@@ -1813,6 +1813,49 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
           }
         ];
       }
+      if (!permCtx.viewerIsAdmin && permCtx.divisionAccess === 'none') {
+        res.json({
+          success: true,
+          data: {
+            quotations: [],
+            pagination: {
+              page,
+              limit,
+              total: 0,
+              totalPages: 0,
+              hasNext: false,
+              hasPrev: false
+            }
+          }
+        });
+        return;
+      }
+      if (!permCtx.viewerIsAdmin && permCtx.divisionAccess === 'selected') {
+        if (!permCtx.officeLocation) {
+          res.json({
+            success: true,
+            data: {
+              quotations: [],
+              pagination: {
+                page,
+                limit,
+                total: 0,
+                totalPages: 0,
+                hasNext: false,
+                hasPrev: false
+              }
+            }
+          });
+          return;
+        }
+        where[Op.and] = [
+          ...(Array.isArray(where[Op.and]) ? where[Op.and] : []),
+          Sequelize.where(
+            Sequelize.fn('lower', Sequelize.col('Quotation.officeLocation')),
+            String(permCtx.officeLocation).toLowerCase()
+          )
+        ];
+      }
     }
 
     // §84 — Ad Source filter (social | normal | all)
@@ -2326,6 +2369,23 @@ export const downloadQuotationsExcel = async (req: Request, res: Response): Prom
                 : [])
             ]
           }
+        ];
+      }
+      if (!permCtx.viewerIsAdmin && permCtx.divisionAccess === 'none') {
+        res.status(200).json({ success: true, data: { message: 'No data to export' } });
+        return;
+      }
+      if (!permCtx.viewerIsAdmin && permCtx.divisionAccess === 'selected') {
+        if (!permCtx.officeLocation) {
+          res.status(200).json({ success: true, data: { message: 'No data to export' } });
+          return;
+        }
+        where[Op.and] = [
+          ...(Array.isArray(where[Op.and]) ? where[Op.and] : []),
+          Sequelize.where(
+            Sequelize.fn('lower', Sequelize.col('Quotation.officeLocation')),
+            String(permCtx.officeLocation).toLowerCase()
+          )
         ];
       }
     }

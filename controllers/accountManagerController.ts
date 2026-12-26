@@ -255,6 +255,7 @@ export const createAccountManager = async (req: Request, res: Response): Promise
       createdBy: req.user?.id || null,
       ...profile,
       ...(permPatch.officeLocation !== undefined ? { officeLocation: permPatch.officeLocation } : {}),
+      ...(permPatch.divisionAccess !== undefined ? { divisionAccess: permPatch.divisionAccess } : {}),
       ...(permPatch.moduleFieldPermissions !== undefined
         ? {
             moduleFieldPermissions: serializeModuleFieldPermissionsForApi(
@@ -337,6 +338,7 @@ export const updateAccountManager = async (req: Request, res: Response): Promise
       return;
     }
     if (permPatch.officeLocation !== undefined) updateData.officeLocation = permPatch.officeLocation;
+    if (permPatch.divisionAccess !== undefined) updateData.divisionAccess = permPatch.divisionAccess;
     if (permPatch.moduleFieldPermissions !== undefined) {
       updateData.moduleFieldPermissions = serializeModuleFieldPermissionsForApi(
         permPatch.moduleFieldPermissions

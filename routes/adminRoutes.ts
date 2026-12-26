@@ -20,6 +20,7 @@ import {
   getSystemStatistics,
   getAdminProductNeeded
 } from '../controllers/adminController';
+import { createDivision, getDivisions } from '../controllers/divisionController';
 import {
   listSubvendors,
   createSubvendor,
@@ -895,6 +896,9 @@ router.post('/dealer-due-statements/preview', previewDealerDueStatements);
  *         description: Statement results. whatsapp is sent, skipped, failed, or not_requested.
  */
 router.post('/dealer-due-statements/dispatch', dispatchDealerDueStatements);
+
+router.get('/divisions', getDivisions);
+router.post('/divisions', createDivision);
 
 export default router;
 

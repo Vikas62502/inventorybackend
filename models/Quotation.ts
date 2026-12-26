@@ -513,7 +513,7 @@ Quotation.init(
       allowNull: true
     },
     officeLocation: {
-      type: DataTypes.STRING(32),
+      type: DataTypes.STRING(64),
       allowNull: true
     },
     statusApprovedAt: {

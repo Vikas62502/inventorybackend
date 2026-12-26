@@ -25,6 +25,7 @@ interface DealerAttributes {
   /** Dashboard section keys (BACKEND_USER_ACCESS.md) */
   access?: string[] | null;
   officeLocation?: string | null;
+  divisionAccess?: string | null;
   moduleFieldPermissions?: Record<string, unknown> | null;
   isActive: boolean;
   emailVerified: boolean;
@@ -60,6 +61,7 @@ class Dealer extends Model<DealerAttributes, DealerCreationAttributes> implement
   public role!: 'dealer' | 'admin';
   public access!: string[] | null;
   public officeLocation!: string | null;
+  public divisionAccess!: string | null;
   public moduleFieldPermissions!: Record<string, unknown> | null;
   public isActive!: boolean;
   public emailVerified!: boolean;
@@ -158,8 +160,13 @@ Dealer.init(
       defaultValue: []
     },
     officeLocation: {
-      type: DataTypes.STRING(32),
+      type: DataTypes.STRING(64),
       allowNull: true
+    },
+    divisionAccess: {
+      type: DataTypes.STRING(16),
+      allowNull: false,
+      defaultValue: 'everyone'
     },
     moduleFieldPermissions: {
       type: DataTypes.JSONB,

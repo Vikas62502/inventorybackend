@@ -14,6 +14,8 @@ interface AccountManagerAttributes {
   access?: string[] | null;
   /** Employee office for scope `office_only` (§AK). */
   officeLocation?: string | null;
+  /** Accounts division access: none | everyone | selected. */
+  divisionAccess?: string | null;
   /** Per-workflow field permissions JSON (§AK). */
   moduleFieldPermissions?: Record<string, unknown> | null;
   gender?: string | null;
@@ -52,6 +54,7 @@ class AccountManager extends Model<AccountManagerAttributes, AccountManagerCreat
   public role!: string;
   public access!: string[] | null;
   public officeLocation!: string | null;
+  public divisionAccess!: string | null;
   public moduleFieldPermissions!: Record<string, unknown> | null;
   public gender!: string | null;
   public dateOfBirth!: Date | string | null;
@@ -116,8 +119,13 @@ AccountManager.init(
       defaultValue: []
     },
     officeLocation: {
-      type: DataTypes.STRING(32),
+      type: DataTypes.STRING(64),
       allowNull: true
+    },
+    divisionAccess: {
+      type: DataTypes.STRING(16),
+      allowNull: false,
+      defaultValue: 'everyone'
     },
     moduleFieldPermissions: {
       type: DataTypes.JSONB,
