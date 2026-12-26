@@ -853,8 +853,47 @@ router.put('/visitors/:visitorId/password', validate(updateVisitorPasswordSchema
  */
 router.delete('/visitors/:visitorId', deleteVisitor);
 
-/** Daily dealer due statements. Preview lists dealers with remaining above zero. WhatsApp is sent only when sendWhatsApp is true. */
+/**
+ * @swagger
+ * /api/admin/dealer-due-statements/preview:
+ *   post:
+ *     summary: List dealers with installation-done remaining above zero
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Dealer list with remaining amount. Does not send WhatsApp.
+ */
 router.post('/dealer-due-statements/preview', previewDealerDueStatements);
+
+/**
+ * @swagger
+ * /api/admin/dealer-due-statements/dispatch:
+ *   post:
+ *     summary: Create daily dealer due statements and optionally send WhatsApp
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               sendWhatsApp:
+ *                 type: boolean
+ *                 description: Set true to send the Meta template dealer_due_statement_with_link
+ *               dealerId:
+ *                 type: string
+ *                 description: Send or prepare one dealer. Omit to include every dealer.
+ *               date:
+ *                 type: string
+ *                 example: "2026-12-26"
+ *     responses:
+ *       200:
+ *         description: Statement results. whatsapp is sent, skipped, failed, or not_requested.
+ */
 router.post('/dealer-due-statements/dispatch', dispatchDealerDueStatements);
 
 export default router;

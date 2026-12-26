@@ -2,14 +2,15 @@ import { Request, Response } from 'express';
 import { logError } from '../utils/loggerHelper';
 import { sendWhatsAppTemplate, whatsappCommConfigured } from '../utils/whatsappComm';
 import {
+  adminPasswordMatches,
   clearUnlockFailures,
   dealerPasswordMatches,
   dealerStatementButtonParam,
   dealerStatementUrl,
+  ensureAdminDueStatement,
   ensureDealerDueStatement,
   findDealerDueStatement,
   findDealerDueStatementByToken,
-  formatIndianAmount,
   formatStatementDate,
   istYmd,
   buildDealerDueSnapshot,
@@ -20,7 +21,9 @@ import {
   recordUnlockFailure,
   refreshStatementIfToday,
   statementMatchesLink,
+  statementWhatsAppAmounts,
   unlockAttemptAllowed,
+  ADMIN_DUE_STATEMENT_ID,
   type DealerDueStatementRow
 } from '../utils/dealerDueStatement';
 
@@ -88,7 +91,9 @@ export const unlockDealerDueStatement = async (req: Request, res: Response): Pro
       return;
     }
     const password = String(req.body?.password || '');
-    const matches = await dealerPasswordMatches(statement.dealerId, password);
+    const matches = statement.dealerId === ADMIN_DUE_STATEMENT_ID
+      ? await adminPasswordMatches(password)
+      : await dealerPasswordMatches(statement.dealerId, password);
     if (!matches) {
       recordUnlockFailure(statement.token);
       fail(res, 401, 'STMT_401', 'Incorrect portal password');
@@ -155,9 +160,12 @@ export const prepareMyDealerDueStatement = async (req: Request, res: Response): 
   }
 };
 
-async function sendStatementWhatsApp(statement: DealerDueStatementRow): Promise<'sent' | 'skipped' | 'failed'> {
+async function sendStatementWhatsApp(
+  statement: DealerDueStatementRow,
+  resend = false
+): Promise<'sent' | 'skipped' | 'failed'> {
   if (!dealerDueStatementHasBalance(statement.snapshot)) return 'skipped';
-  if (statement.whatsappStatus === 'sent') return 'skipped';
+  if (!resend && statement.whatsappStatus === 'sent') return 'skipped';
   const to = normalizeWhatsAppMobile(statement.dealerMobile);
   if (!to) {
     await markDealerDueWhatsApp(statement.id, 'missing_mobile');
@@ -167,6 +175,7 @@ async function sendStatementWhatsApp(statement: DealerDueStatementRow): Promise<
     await markDealerDueWhatsApp(statement.id, 'not_configured');
     return 'failed';
   }
+  const [totalDue, cashDue, loanDue] = statementWhatsAppAmounts(statement.snapshot);
   const result = await sendWhatsAppTemplate({
     to,
     template: 'dealer_due_statement_with_link',
@@ -175,12 +184,12 @@ async function sendStatementWhatsApp(statement: DealerDueStatementRow): Promise<
     parameters: [
       formatStatementDate(statement.statementDate),
       statement.dealerName,
-      formatIndianAmount(statement.snapshot.totalAmount),
-      formatIndianAmount(statement.snapshot.paidAmount),
-      formatIndianAmount(statement.snapshot.remainingAmount)
+      totalDue,
+      cashDue,
+      loanDue
     ],
     buttonParameters: [dealerStatementButtonParam(statement)],
-    idempotencyKey: `dealer-due-${statement.dealerId}-${statement.statementDate}`
+    idempotencyKey: `dealer-due-link-${statement.dealerId}-${statement.statementDate}-${resend ? Date.now() : 'once'}`
   });
   await markDealerDueWhatsApp(statement.id, result.ok ? 'sent' : 'failed');
   return result.ok ? 'sent' : 'failed';
@@ -198,7 +207,9 @@ export const previewDealerDueStatements = async (_req: Request, res: Response): 
         dealerId: dealer.id,
         dealerName: dealer.name,
         customerCount: snapshot.customerCount,
-        remainingAmount: snapshot.remainingAmount
+        remainingAmount: snapshot.remainingAmount,
+        cashDue: snapshot.cashDue,
+        loanDue: snapshot.loanDue
       });
     }
     res.json({
@@ -223,6 +234,7 @@ export const dispatchDealerDueStatements = async (req: Request, res: Response): 
       return;
     }
     const sendWhatsApp = req.body?.sendWhatsApp === true;
+    const resend = sendWhatsApp;
     const dealerId = String(req.body?.dealerId || '').trim();
     const dealerIds = dealerId ? [dealerId] : (await listActiveDealersForStatements()).map((row) => row.id);
     const results: Array<Record<string, unknown>> = [];
@@ -235,7 +247,7 @@ export const dispatchDealerDueStatements = async (req: Request, res: Response): 
           continue;
         }
         let whatsapp: string = 'not_requested';
-        if (sendWhatsApp) whatsapp = await sendStatementWhatsApp(statement);
+        if (sendWhatsApp) whatsapp = await sendStatementWhatsApp(statement, resend);
         results.push({
           dealerId: statement.dealerId,
           dealerName: statement.dealerName,
@@ -254,7 +266,14 @@ export const dispatchDealerDueStatements = async (req: Request, res: Response): 
         });
       }
     }
-    res.json({ success: true, data: { statementDate, sendWhatsApp, skippedZero, results } });
+    let adminWhatsApp = 'not_requested';
+    let adminUrl = '';
+    if (!dealerId) {
+      const adminStatement = await ensureAdminDueStatement(statementDate, statementDate === istYmd());
+      adminUrl = dealerStatementUrl(adminStatement);
+      if (sendWhatsApp) adminWhatsApp = await sendStatementWhatsApp(adminStatement, resend);
+    }
+    res.json({ success: true, data: { statementDate, sendWhatsApp, skippedZero, adminWhatsApp, adminUrl, results } });
   } catch (error) {
     logError('Could not dispatch dealer due statements', error);
     fail(res, 500, 'STMT_500', 'Could not dispatch statements');

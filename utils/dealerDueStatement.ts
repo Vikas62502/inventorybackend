@@ -26,6 +26,31 @@ export type DealerDueSnapshot = {
   customers: DealerDueCustomer[];
 };
 
+export type AdminDueDealer = {
+  dealerId: string;
+  dealerName: string;
+  customerCount: number;
+  remainingAmount: number;
+  cashDue: number;
+  loanDue: number;
+  customers: DealerDueCustomer[];
+};
+
+export type AdminDueSnapshot = {
+  kind: 'admin';
+  totalAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  cashDue: number;
+  loanDue: number;
+  customerCount: number;
+  dealerCount: number;
+  customers: DealerDueCustomer[];
+  dealers: AdminDueDealer[];
+};
+
+export const ADMIN_DUE_STATEMENT_ID = 'admin';
+
 export type DealerDueStatementRow = {
   id: string;
   dealerId: string;
@@ -33,7 +58,7 @@ export type DealerDueStatementRow = {
   token: string;
   dealerName: string;
   dealerMobile: string | null;
-  snapshot: DealerDueSnapshot;
+  snapshot: DealerDueSnapshot | AdminDueSnapshot;
   whatsappStatus: string | null;
   whatsappSentAt: string | null;
 };
@@ -76,12 +101,21 @@ export function publicStatementBaseUrl(): string {
 }
 
 export function dealerStatementUrl(row: Pick<DealerDueStatementRow, 'dealerId' | 'statementDate' | 'token'>): string {
-  return `${publicStatementBaseUrl()}/dealer-statement/${encodeURIComponent(row.dealerId)}/${encodeURIComponent(row.statementDate)}/${encodeURIComponent(row.token)}`;
+  if (row.dealerId === ADMIN_DUE_STATEMENT_ID) {
+    return `${publicStatementBaseUrl()}/dealer-statement/admin/${encodeURIComponent(row.statementDate)}/${encodeURIComponent(row.token)}`;
+  }
+  return `${publicStatementBaseUrl()}/dealer-statement/${encodeURIComponent(row.token)}`;
 }
 
-/** WhatsApp URL buttons append one variable. The approved template uses this token. */
-export function dealerStatementButtonParam(row: Pick<DealerDueStatementRow, 'token'>): string {
-  return row.token;
+/**
+ * WhatsApp URL button. The approved template opens the site root plus this value,
+ * so the value includes the statement path.
+ */
+export function dealerStatementButtonParam(row: Pick<DealerDueStatementRow, 'dealerId' | 'statementDate' | 'token'>): string {
+  if (row.dealerId === ADMIN_DUE_STATEMENT_ID) {
+    return `dealer-statement/admin/${row.statementDate}/${row.token}`;
+  }
+  return `dealer-statement/${row.token}`;
 }
 
 export function normalizeWhatsAppMobile(mobile: string | null | undefined): string | null {
@@ -229,10 +263,19 @@ export function summarizeDealerDueQuotation(
     : paymentType === 'mix' || paymentType === 'cash'
       ? Math.max(0, cashAmount - cashPaid)
       : 0;
-  const cashDue =
+  let cashDue =
     paymentType === 'cash' ? (cashRemaining > 0 ? cashRemaining : remainingAmount) : paymentType === 'mix' ? cashRemaining : 0;
-  const loanDue =
+  let loanDue =
     paymentType === 'loan' ? (loanRemaining > 0 ? loanRemaining : remainingAmount) : paymentType === 'mix' ? loanRemaining : 0;
+  cashDue = Math.min(Math.max(0, cashDue), remainingAmount);
+  loanDue = Math.min(Math.max(0, loanDue), Math.max(0, remainingAmount - cashDue));
+  if (cashDue + loanDue < remainingAmount) {
+    if (paymentType === 'loan' || (paymentType === 'mix' && loanDue > 0 && cashDue === 0)) {
+      loanDue = remainingAmount - cashDue;
+    } else {
+      cashDue = remainingAmount - loanDue;
+    }
+  }
 
   const customer = (q.customer || {}) as Record<string, unknown>;
   const customerName = `${String(customer.firstName || '').trim()} ${String(customer.lastName || '').trim()}`.trim() || 'Unknown customer';
@@ -298,24 +341,43 @@ export async function buildDealerDueSnapshot(dealerId: string): Promise<DealerDu
   );
 }
 
+function mapDealerSnapshot(snapshot: DealerDueSnapshot): DealerDueSnapshot {
+  return {
+    totalAmount: num(snapshot.totalAmount),
+    paidAmount: num(snapshot.paidAmount),
+    remainingAmount: num(snapshot.remainingAmount),
+    cashDue: num(snapshot.cashDue),
+    loanDue: num(snapshot.loanDue),
+    customerCount: num(snapshot.customerCount),
+    customers: Array.isArray(snapshot.customers) ? snapshot.customers : []
+  };
+}
+
 function mapStatement(row: Record<string, unknown>): DealerDueStatementRow {
-  const snapshot = (row.snapshot || {}) as DealerDueSnapshot;
+  const raw = (row.snapshot || {}) as AdminDueSnapshot;
+  const dealerId = String(row.dealer_id);
+  const snapshot = dealerId === ADMIN_DUE_STATEMENT_ID || raw.kind === 'admin'
+    ? {
+        kind: 'admin' as const,
+        totalAmount: num(raw.totalAmount),
+        paidAmount: num(raw.paidAmount),
+        remainingAmount: num(raw.remainingAmount),
+        cashDue: num(raw.cashDue),
+        loanDue: num(raw.loanDue),
+        customerCount: num(raw.customerCount),
+        dealerCount: num(raw.dealerCount),
+        customers: [],
+        dealers: Array.isArray(raw.dealers) ? raw.dealers : []
+      }
+    : mapDealerSnapshot(raw);
   return {
     id: String(row.id),
-    dealerId: String(row.dealer_id),
+    dealerId,
     statementDate: String(row.statement_date).slice(0, 10),
     token: String(row.token),
     dealerName: String(row.dealer_name || ''),
     dealerMobile: row.dealer_mobile ? String(row.dealer_mobile) : null,
-    snapshot: {
-      totalAmount: num(snapshot.totalAmount),
-      paidAmount: num(snapshot.paidAmount),
-      remainingAmount: num(snapshot.remainingAmount),
-      cashDue: num(snapshot.cashDue),
-      loanDue: num(snapshot.loanDue),
-      customerCount: num(snapshot.customerCount),
-      customers: Array.isArray(snapshot.customers) ? snapshot.customers : []
-    },
+    snapshot,
     whatsappStatus: row.whatsapp_status ? String(row.whatsapp_status) : null,
     whatsappSentAt: row.whatsapp_sent_at ? String(row.whatsapp_sent_at) : null
   };
@@ -401,6 +463,9 @@ export async function ensureDealerDueStatement(dealerId: string, statementDate: 
 
 export async function refreshStatementIfToday(statement: DealerDueStatementRow): Promise<DealerDueStatementRow> {
   if (statement.statementDate !== istYmd()) return statement;
+  if (statement.dealerId === ADMIN_DUE_STATEMENT_ID) {
+    return ensureAdminDueStatement(statement.statementDate, true);
+  }
   return ensureDealerDueStatement(statement.dealerId, statement.statementDate, true);
 }
 
@@ -444,6 +509,105 @@ export async function dealerPasswordMatches(dealerId: string, password: string):
   return bcrypt.compare(password, dealer.password);
 }
 
+export async function adminPasswordMatches(password: string): Promise<boolean> {
+  if (!password) return false;
+  const admin = await Dealer.findOne({ where: { username: 'admin' } });
+  if (!admin?.password) return false;
+  return bcrypt.compare(password, admin.password);
+}
+
+export async function buildAdminDueSnapshot(): Promise<AdminDueSnapshot> {
+  const dealers = await listActiveDealersForStatements();
+  const rows: AdminDueDealer[] = [];
+  for (const dealer of dealers) {
+    const snapshot = await buildDealerDueSnapshot(dealer.id);
+    if (!dealerDueStatementHasBalance(snapshot)) continue;
+    rows.push({
+      dealerId: dealer.id,
+      dealerName: dealer.name,
+      customerCount: snapshot.customerCount,
+      remainingAmount: snapshot.remainingAmount,
+      cashDue: snapshot.cashDue,
+      loanDue: snapshot.loanDue,
+      customers: snapshot.customers
+    });
+  }
+  rows.sort((a, b) => b.remainingAmount - a.remainingAmount);
+  return rows.reduce<AdminDueSnapshot>(
+    (sum, row) => {
+      sum.remainingAmount += row.remainingAmount;
+      sum.cashDue += row.cashDue;
+      sum.loanDue += row.loanDue;
+      sum.customerCount += row.customerCount;
+      sum.dealerCount += 1;
+      sum.dealers.push(row);
+      return sum;
+    },
+    {
+      kind: 'admin',
+      totalAmount: 0,
+      paidAmount: 0,
+      remainingAmount: 0,
+      cashDue: 0,
+      loanDue: 0,
+      customerCount: 0,
+      dealerCount: 0,
+      customers: [],
+      dealers: []
+    }
+  );
+}
+
+export async function ensureAdminDueStatement(statementDate: string, refreshSnapshot: boolean): Promise<DealerDueStatementRow> {
+  const existing = await findDealerDueStatement(ADMIN_DUE_STATEMENT_ID, statementDate);
+  if (existing && !refreshSnapshot) return existing;
+  const snapshot = await buildAdminDueSnapshot();
+  const admin = await Dealer.findOne({ where: { username: 'admin' }, attributes: ['mobile'] });
+  const dealerName = 'All dealers';
+  const dealerMobile = admin?.mobile || null;
+  if (existing) {
+    await sequelize.query(
+      `UPDATE dealer_due_statements
+       SET dealer_name = :dealerName,
+           dealer_mobile = :dealerMobile,
+           snapshot = CAST(:snapshot AS jsonb),
+           updated_at = NOW()
+       WHERE id = :id`,
+      {
+        replacements: {
+          id: existing.id,
+          dealerName,
+          dealerMobile,
+          snapshot: JSON.stringify(snapshot)
+        }
+      }
+    );
+    return { ...existing, dealerName, dealerMobile, snapshot };
+  }
+  const id = crypto.randomUUID();
+  const token = crypto.randomBytes(24).toString('base64url');
+  await sequelize.query(
+    `INSERT INTO dealer_due_statements
+      (id, dealer_id, statement_date, token, dealer_name, dealer_mobile, snapshot)
+     VALUES
+      (:id, :dealerId, :statementDate, :token, :dealerName, :dealerMobile, CAST(:snapshot AS jsonb))`,
+    {
+      replacements: {
+        id,
+        dealerId: ADMIN_DUE_STATEMENT_ID,
+        statementDate,
+        token,
+        dealerName,
+        dealerMobile,
+        snapshot: JSON.stringify(snapshot)
+      }
+    }
+  );
+  const created = await findDealerDueStatement(ADMIN_DUE_STATEMENT_ID, statementDate);
+  if (!created) throw new Error('Could not create admin due statement');
+  return created;
+}
+
 export async function markDealerDueWhatsApp(id: string, status: string): Promise<void> {
   await sequelize.query(
     `UPDATE dealer_due_statements
@@ -466,6 +630,14 @@ export async function listActiveDealersForStatements(): Promise<Array<{ id: stri
   }));
 }
 
-export function dealerDueStatementHasBalance(snapshot: DealerDueSnapshot): boolean {
+export function dealerDueStatementHasBalance(snapshot: DealerDueSnapshot | AdminDueSnapshot): boolean {
   return snapshot.customerCount > 0 && snapshot.remainingAmount > 0;
+}
+
+export function statementWhatsAppAmounts(snapshot: DealerDueSnapshot | AdminDueSnapshot): [string, string, string] {
+  return [
+    formatIndianAmount(snapshot.remainingAmount),
+    formatIndianAmount(snapshot.cashDue),
+    formatIndianAmount(snapshot.loanDue)
+  ];
 }

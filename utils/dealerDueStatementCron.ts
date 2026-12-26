@@ -6,9 +6,11 @@ import {
   listActiveDealersForStatements,
   markDealerDueWhatsApp,
   normalizeWhatsAppMobile,
-  formatIndianAmount,
   formatStatementDate,
-  dealerStatementButtonParam
+  dealerStatementButtonParam,
+  statementWhatsAppAmounts,
+  ensureAdminDueStatement,
+  ADMIN_DUE_STATEMENT_ID
 } from './dealerDueStatement';
 import { sendWhatsAppTemplate, whatsappCommConfigured } from './whatsappComm';
 
@@ -41,6 +43,7 @@ async function sendOne(statement: Awaited<ReturnType<typeof ensureDealerDueState
     await markDealerDueWhatsApp(statement.id, !to ? 'missing_mobile' : 'not_configured');
     return;
   }
+  const [totalDue, cashDue, loanDue] = statementWhatsAppAmounts(statement.snapshot);
   const result = await sendWhatsAppTemplate({
     to,
     template: 'dealer_due_statement_with_link',
@@ -49,12 +52,12 @@ async function sendOne(statement: Awaited<ReturnType<typeof ensureDealerDueState
     parameters: [
       formatStatementDate(statement.statementDate),
       statement.dealerName,
-      formatIndianAmount(statement.snapshot.totalAmount),
-      formatIndianAmount(statement.snapshot.paidAmount),
-      formatIndianAmount(statement.snapshot.remainingAmount)
+      totalDue,
+      cashDue,
+      loanDue
     ],
     buttonParameters: [dealerStatementButtonParam(statement)],
-    idempotencyKey: `dealer-due-${statement.dealerId}-${statement.statementDate}`
+    idempotencyKey: `dealer-due-link-${statement.dealerId}-${statement.statementDate}`
   });
   await markDealerDueWhatsApp(statement.id, result.ok ? 'sent' : 'failed');
 }
@@ -65,6 +68,8 @@ export async function runDealerDueStatementJob(statementDate = istYmd()): Promis
     const statement = await ensureDealerDueStatement(dealer.id, statementDate, true);
     await sendOne(statement);
   }
+  const adminStatement = await ensureAdminDueStatement(statementDate, true);
+  if (adminStatement.dealerId === ADMIN_DUE_STATEMENT_ID) await sendOne(adminStatement);
   logInfo('Dealer due statement job finished', {
     statementDate,
     dealers: dealers.length,
@@ -72,14 +77,14 @@ export async function runDealerDueStatementJob(statementDate = istYmd()): Promis
   });
 }
 
-/** Daily statement job. Off unless DEALER_DUE_STATEMENT_CRON=true. WhatsApp stays off unless DEALER_DUE_WHATSAPP_SEND=true. */
+/** Daily statement job at 10:00 AM IST. Off unless DEALER_DUE_STATEMENT_CRON=true. WhatsApp stays off unless DEALER_DUE_WHATSAPP_SEND=true. */
 export const startDealerDueStatementCron = (): void => {
   if (!envFlag('DEALER_DUE_STATEMENT_CRON')) {
     logInfo('Dealer due statement cron disabled (DEALER_DUE_STATEMENT_CRON is not true)');
     return;
   }
 
-  const targetHour = Math.min(23, Math.max(0, Number(process.env.DEALER_DUE_STATEMENT_HOUR || 8) || 8));
+  const targetHour = Math.min(23, Math.max(0, Number(process.env.DEALER_DUE_STATEMENT_HOUR || 10) || 10));
   let lastRunDate = '';
   let running = false;
 
@@ -87,7 +92,7 @@ export const startDealerDueStatementCron = (): void => {
     if (running) return;
     const today = istYmd();
     const { hour } = istHourMinute();
-    if (hour < targetHour || lastRunDate === today) return;
+    if (hour !== targetHour || lastRunDate === today) return;
     running = true;
     try {
       await runDealerDueStatementJob(today);
