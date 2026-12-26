@@ -269,7 +269,7 @@ export async function buildDealerDueSnapshot(dealerId: string): Promise<DealerDu
   for (const phase of phaseRows) {
     const key = String(phase.quotationId);
     const list = phasesByQuotation.get(key) || [];
-    list.push(phase.get({ plain: true }) as Record<string, unknown>);
+    list.push(phase.get({ plain: true }) as unknown as Record<string, unknown>);
     phasesByQuotation.set(key, list);
   }
 
