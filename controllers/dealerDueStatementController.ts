@@ -72,7 +72,13 @@ export const getLockedDealerDueStatement = async (req: Request, res: Response): 
       fail(res, 404, 'STMT_404', 'Statement link is invalid');
       return;
     }
-    res.json({ success: true, data: publicMeta(statement) });
+    // Dealer links open directly (the random token is the access key). The all-dealers admin link stays password-locked.
+    if (statement.dealerId === ADMIN_DUE_STATEMENT_ID) {
+      res.json({ success: true, data: publicMeta(statement) });
+      return;
+    }
+    const fresh = await refreshStatementIfToday(statement);
+    res.json({ success: true, data: unlockedPayload(fresh) });
   } catch (error) {
     logError('Could not load dealer due statement', error);
     fail(res, 500, 'STMT_500', 'Could not load statement');

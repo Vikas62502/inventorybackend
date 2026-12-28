@@ -1664,6 +1664,33 @@ const ensureEarthingWireColumns = async (): Promise<void> => {
   }
 };
 
+/** Logged-in user GPS points (web + APK) for the admin day road map. */
+const ensureUserLocationPointsTable = async (): Promise<void> => {
+  try {
+    await sequelize.query(`
+      CREATE TABLE IF NOT EXISTS user_location_points (
+        id           BIGSERIAL PRIMARY KEY,
+        user_id      VARCHAR(64) NOT NULL,
+        user_role    VARCHAR(40) NULL,
+        user_name    VARCHAR(255) NULL,
+        latitude     DOUBLE PRECISION NOT NULL,
+        longitude    DOUBLE PRECISION NOT NULL,
+        accuracy     REAL NULL,
+        source       VARCHAR(16) NULL,
+        recorded_at  TIMESTAMPTZ NOT NULL,
+        day_ist      DATE NOT NULL,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await sequelize.query(
+      'CREATE INDEX IF NOT EXISTS ulp_day_user_time_idx ON user_location_points (day_ist, user_id, recorded_at);'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure user_location_points table', { message });
+  }
+};
+
 /** §DG — Dealer Office (office_inside) Other expense per quotation. */
 const ensureDealerOfficeOtherExpensesTable = async (): Promise<void> => {
   try {
@@ -1747,6 +1774,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureApprovalOtpVerifiedColumns();
     await ensureSiteAdditionExpensesTable();
     await ensureDealerOfficeOtherExpensesTable();
+    await ensureUserLocationPointsTable();
     await ensureEarthingWireColumns();
     await ensureQuotationLeadSourceColumn();
     await ensureConsentEmailSentColumns();

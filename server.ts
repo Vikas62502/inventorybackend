@@ -55,6 +55,7 @@ import stockReturnRoutes from './routes/stockReturnRoutes';
 import serialNumberRoutes from './routes/serialNumberRoutes';
 import reviewRoutes from './routes/reviewRoutes';
 import mapsRoutes from './routes/mapsRoutes';
+import locationRoutes from './routes/locationRoutes';
 
 // Import routes (Quotation System)
 import quotationAuthRoutes from './routes/quotationAuthRoutes';
@@ -251,6 +252,7 @@ app.use('/api/stock-returns', stockReturnRoutes);
 app.use('/api/serial-numbers', serialNumberRoutes);
 app.use('/api/reviews', reviewRoutes);
 app.use('/api/maps', mapsRoutes);
+app.use('/api/location', locationRoutes);
 
 /**
  * @swagger
