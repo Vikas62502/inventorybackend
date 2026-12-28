@@ -85,6 +85,40 @@ export const roundProfitRatio = (value: unknown): number => {
 
 export const DEFAULT_FILE_COST_PER_KW = 1000;
 
+/** Dealer Office profit per rounded kW, whole INR. Missing / invalid → 0. */
+export const roundProfitPerKw = (value: unknown): number => {
+  if (value === undefined || value === null || value === '') return 0;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+};
+
+export type ProfitModeValue = 'kw' | 'percent';
+
+/** Active Dealer Office profit method. Only `kw` or `percent` is accepted. */
+export const normalizeProfitMode = (value: unknown): ProfitModeValue | null => {
+  const key = str(value).toLowerCase().replace(/[\s-]+/g, '_');
+  if (key === 'kw' || key === 'per_kw') return 'kw';
+  if (key === 'percent' || key === 'ratio') return 'percent';
+  return null;
+};
+
+/**
+ * Stored mode wins. Missing mode uses kW when a kW rate is set,
+ * otherwise percent when a ratio is set, otherwise kW.
+ */
+export const resolveProfitMode = (
+  value: unknown,
+  profitPerKw: unknown,
+  profitRatio: unknown
+): ProfitModeValue => {
+  const stored = normalizeProfitMode(value);
+  if (stored) return stored;
+  if (roundProfitPerKw(profitPerKw) > 0) return 'kw';
+  if (roundProfitRatio(profitRatio) > 0) return 'percent';
+  return 'kw';
+};
+
 /**
  * File cost per kW in whole INR.
  * Missing / empty / invalid → 1000 (create default).
@@ -99,6 +133,8 @@ export const roundFileCostPerKw = (value: unknown): number => {
 
 type SubvendorRateFields = {
   profitRatio: number;
+  profitPerKw: number;
+  profitMode: ProfitModeValue;
   fileCostPerKw: number;
   leaserPaid: number;
   leaserRemaining: number;
@@ -111,6 +147,10 @@ export const parseSubvendorRateFields = (body: Record<string, unknown>): Partial
     body[camel] !== undefined ? body[camel] : body[snake];
   const profitRatio = pick('profitRatio', 'profit_ratio');
   if (profitRatio !== undefined) out.profitRatio = roundProfitRatio(profitRatio);
+  const profitPerKw = pick('profitPerKw', 'profit_per_kw');
+  if (profitPerKw !== undefined) out.profitPerKw = roundProfitPerKw(profitPerKw);
+  const profitMode = pick('profitMode', 'profit_mode');
+  if (profitMode !== undefined) out.profitMode = normalizeProfitMode(profitMode) ?? 'kw';
   const fileCostPerKw = pick('fileCostPerKw', 'file_cost_per_kw');
   if (fileCostPerKw !== undefined) out.fileCostPerKw = roundFileCostPerKw(fileCostPerKw);
   const leaserPaid = pick('leaserPaid', 'leaser_paid');
@@ -133,6 +173,8 @@ export const publicSubvendor = (row: RowLike) => {
   const dealerId = row.dealerId || row.dealer_id || '';
   const contactName = row.contactName || row.contact_name || '';
   const profitRatio = roundProfitRatio(row.profitRatio ?? row.profit_ratio);
+  const profitPerKw = roundProfitPerKw(row.profitPerKw ?? row.profit_per_kw);
+  const profitMode = resolveProfitMode(row.profitMode ?? row.profit_mode, profitPerKw, profitRatio);
   const fileCostPerKw = roundFileCostPerKw(row.fileCostPerKw ?? row.file_cost_per_kw);
   const leaserPaid = roundInr(row.leaserPaid ?? row.leaser_paid);
   const leaserRemaining = roundInr(row.leaserRemaining ?? row.leaser_remaining);
@@ -151,6 +193,10 @@ export const publicSubvendor = (row: RowLike) => {
     notes: row.notes || '',
     profitRatio,
     profit_ratio: profitRatio,
+    profitPerKw,
+    profit_per_kw: profitPerKw,
+    profitMode,
+    profit_mode: profitMode,
     fileCostPerKw,
     file_cost_per_kw: fileCostPerKw,
     leaserPaid,

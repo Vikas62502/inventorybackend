@@ -16,11 +16,23 @@ import { sendWhatsAppTemplate, whatsappCommConfigured } from './whatsappComm';
 
 const CHECK_MS = 60 * 1000;
 
-function envFlag(name: string): boolean {
-  return String(process.env[name] || '')
-    .trim()
-    .toLowerCase() === 'true';
+/** Deployed servers (production / staging) run the daily job by default; local dev stays off. */
+function deployedEnv(): boolean {
+  const env = String(process.env.NODE_ENV || '').trim().toLowerCase();
+  return env === 'production' || env === 'staging';
 }
+
+/** Explicit true/false wins; unset defaults to on for deployed servers only. */
+function envFlag(name: string): boolean {
+  const raw = String(process.env[name] ?? '')
+    .trim()
+    .toLowerCase();
+  if (!raw) return deployedEnv();
+  return !['false', '0', 'off', 'no'].includes(raw);
+}
+
+/** Last IST hour a missed daily run may still catch up (server restarted / deployed after 10 AM). */
+const CATCH_UP_UNTIL_HOUR = 20;
 
 function istHourMinute(date = new Date()): { hour: number; minute: number } {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -64,24 +76,46 @@ async function sendOne(statement: Awaited<ReturnType<typeof ensureDealerDueState
 
 export async function runDealerDueStatementJob(statementDate = istYmd()): Promise<void> {
   const dealers = await listActiveDealersForStatements();
+  let failed = 0;
+  // One dealer failing (bad data / send error) must not stop the rest of today's messages.
   for (const dealer of dealers) {
-    const statement = await ensureDealerDueStatement(dealer.id, statementDate, true);
-    await sendOne(statement);
+    try {
+      const statement = await ensureDealerDueStatement(dealer.id, statementDate, true);
+      await sendOne(statement);
+    } catch (error) {
+      failed += 1;
+      logError('Dealer due statement failed for dealer', error, { dealerId: dealer.id, statementDate });
+    }
   }
-  const adminStatement = await ensureAdminDueStatement(statementDate, true);
-  if (adminStatement.dealerId === ADMIN_DUE_STATEMENT_ID) await sendOne(adminStatement);
+  try {
+    const adminStatement = await ensureAdminDueStatement(statementDate, true);
+    if (adminStatement.dealerId === ADMIN_DUE_STATEMENT_ID) await sendOne(adminStatement);
+  } catch (error) {
+    failed += 1;
+    logError('Admin due statement failed', error, { statementDate });
+  }
   logInfo('Dealer due statement job finished', {
     statementDate,
     dealers: dealers.length,
-    whatsappSend: envFlag('DEALER_DUE_WHATSAPP_SEND')
+    failed,
+    whatsappSend: envFlag('DEALER_DUE_WHATSAPP_SEND'),
+    whatsappConfigured: whatsappCommConfigured()
   });
 }
 
-/** Daily statement job at 10:00 AM IST. Off unless DEALER_DUE_STATEMENT_CRON=true. WhatsApp stays off unless DEALER_DUE_WHATSAPP_SEND=true. */
+/**
+ * Daily remaining-amount statement + WhatsApp at 10:00 AM IST.
+ * On by default — set DEALER_DUE_STATEMENT_CRON=false to stop the job, DEALER_DUE_WHATSAPP_SEND=false to stop WhatsApp.
+ * If the server was down at 10 AM, it catches up once later the same day (until 8 PM IST).
+ * Already-sent statements are skipped, so restarts never send twice.
+ */
 export const startDealerDueStatementCron = (): void => {
   if (!envFlag('DEALER_DUE_STATEMENT_CRON')) {
-    logInfo('Dealer due statement cron disabled (DEALER_DUE_STATEMENT_CRON is not true)');
+    logInfo('Dealer due statement cron disabled (DEALER_DUE_STATEMENT_CRON=false)');
     return;
+  }
+  if (!whatsappCommConfigured()) {
+    logInfo('Dealer due statement WhatsApp not configured: set WHATSAPP_COMM_API_KEY or WHATSAPP_COMM_BEARER_TOKEN');
   }
 
   const targetHour = Math.min(23, Math.max(0, Number(process.env.DEALER_DUE_STATEMENT_HOUR || 10) || 10));
@@ -92,7 +126,8 @@ export const startDealerDueStatementCron = (): void => {
     if (running) return;
     const today = istYmd();
     const { hour } = istHourMinute();
-    if (hour !== targetHour || lastRunDate === today) return;
+    if (lastRunDate === today) return;
+    if (hour < targetHour || hour > Math.max(targetHour, CATCH_UP_UNTIL_HOUR)) return;
     running = true;
     try {
       await runDealerDueStatementJob(today);
@@ -104,7 +139,11 @@ export const startDealerDueStatementCron = (): void => {
     }
   };
 
-  logInfo('Dealer due statement cron started', { hourIst: targetHour });
+  logInfo('Dealer due statement cron started', {
+    hourIst: targetHour,
+    whatsappSend: envFlag('DEALER_DUE_WHATSAPP_SEND'),
+    whatsappConfigured: whatsappCommConfigured()
+  });
   setInterval(() => {
     void tick();
   }, CHECK_MS);

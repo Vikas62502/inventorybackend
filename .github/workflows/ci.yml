@@ -153,6 +153,14 @@ jobs:
             META_PAGE_ACCESS_TOKEN=${{ secrets.META_PAGE_ACCESS_TOKEN || '' }}
             META_SYSTEM_USER_ACCESS_TOKEN=${{ secrets.META_SYSTEM_USER_ACCESS_TOKEN || '' }}
             META_LEAD_ADS_TIMEOUT_MS=${{ secrets.META_LEAD_ADS_TIMEOUT_MS || '15000' }}
+
+            # Daily remaining-amount statement + WhatsApp (10 AM IST)
+            DEALER_DUE_STATEMENT_CRON=${{ secrets.DEALER_DUE_STATEMENT_CRON || 'true' }}
+            DEALER_DUE_WHATSAPP_SEND=${{ secrets.DEALER_DUE_WHATSAPP_SEND || 'true' }}
+            DEALER_DUE_STATEMENT_HOUR=${{ secrets.DEALER_DUE_STATEMENT_HOUR || '10' }}
+            WHATSAPP_COMM_SEND_URL=${{ secrets.WHATSAPP_COMM_SEND_URL || 'https://comm.chairbordsolar.com/api/v1/whatsapp/send' }}
+            WHATSAPP_COMM_API_KEY=${{ secrets.WHATSAPP_COMM_API_KEY || '' }}
+            WHATSAPP_COMM_BEARER_TOKEN=${{ secrets.WHATSAPP_COMM_BEARER_TOKEN || '' }}
             EOF
             chmod 600 .env
 

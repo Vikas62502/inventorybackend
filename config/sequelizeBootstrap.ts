@@ -746,6 +746,25 @@ const ensureSubvendorTables = async (): Promise<void> => {
     await sequelize.query(
       'ALTER TABLE subvendors ADD COLUMN IF NOT EXISTS profit_ratio NUMERIC(6, 2) NOT NULL DEFAULT 0;'
     );
+    await sequelize.query(
+      'ALTER TABLE subvendors ADD COLUMN IF NOT EXISTS profit_per_kw NUMERIC(14, 2) NOT NULL DEFAULT 0;'
+    );
+    // Add profit_mode once. Existing dealers with a saved ratio and no kW rate stay on percent.
+    await sequelize.query(`
+      DO $$ BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'subvendors' AND column_name = 'profit_mode'
+        ) THEN
+          ALTER TABLE subvendors
+            ADD COLUMN profit_mode VARCHAR(16) NOT NULL DEFAULT 'kw';
+          UPDATE subvendors
+            SET profit_mode = 'percent'
+            WHERE COALESCE(profit_per_kw, 0) = 0
+              AND COALESCE(profit_ratio, 0) > 0;
+        END IF;
+      END $$;
+    `);
     await sequelize.query(`
       ALTER TABLE subvendors
         ADD COLUMN IF NOT EXISTS file_cost_per_kw NUMERIC(14, 2) NOT NULL DEFAULT 1000,

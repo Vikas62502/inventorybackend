@@ -30,6 +30,7 @@ import {
   prepareMyDealerDueStatement
 } from '../controllers/dealerDueStatementController';
 import { getMyDealerOfficeStatus } from '../controllers/dealerOfficeOtherExpenseController';
+import { getMyDealerLeaser } from '../controllers/dealerLeaserController';
 import { validate } from '../middleware/validate';
 import { registerDealerSchema, updateDealerSchema } from '../validations/dealerValidations';
 import {
@@ -159,6 +160,8 @@ router.use(redisGetCache);
 router.get('/me', getDealerProfile);
 /** §DG — Dealer Office (office_inside subvendor) check for logged-in dealer. */
 router.get('/me/dealer-office', getMyDealerOfficeStatus);
+/** Dealer Office login — read-only own leaser (files, profit, leaser payments). */
+router.get('/me/leaser', getMyDealerLeaser);
 
 /**
  * @swagger

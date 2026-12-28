@@ -15,6 +15,8 @@ interface SubvendorAttributes {
   category: string;
   notes: string;
   profitRatio: number;
+  profitPerKw: number;
+  profitMode: string;
   fileCostPerKw: number;
   leaserPaid: number;
   leaserRemaining: number;
@@ -34,6 +36,8 @@ interface SubvendorCreationAttributes
     | 'category'
     | 'notes'
     | 'profitRatio'
+    | 'profitPerKw'
+    | 'profitMode'
     | 'fileCostPerKw'
     | 'leaserPaid'
     | 'leaserRemaining'
@@ -55,6 +59,8 @@ class Subvendor
   public category!: string;
   public notes!: string;
   public profitRatio!: number;
+  public profitPerKw!: number;
+  public profitMode!: string;
   public fileCostPerKw!: number;
   public leaserPaid!: number;
   public leaserRemaining!: number;
@@ -84,6 +90,18 @@ Subvendor.init(
       allowNull: false,
       defaultValue: 0,
       field: 'profit_ratio'
+    },
+    profitPerKw: {
+      type: DataTypes.DECIMAL(14, 2),
+      allowNull: false,
+      defaultValue: 0,
+      field: 'profit_per_kw'
+    },
+    profitMode: {
+      type: DataTypes.STRING(16),
+      allowNull: false,
+      defaultValue: 'kw',
+      field: 'profit_mode'
     },
     fileCostPerKw: {
       type: DataTypes.DECIMAL(14, 2),
