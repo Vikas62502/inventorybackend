@@ -1,6 +1,7 @@
 import { Sequelize } from 'sequelize';
 import dotenv from 'dotenv';
 import { resolveTestDatabaseSettings } from './testDatabaseConfig';
+import { attachReplicaRouting, replicationOptions } from './dataTopology';
 
 const isTestRun = process.env.NODE_ENV === 'test';
 
@@ -21,13 +22,17 @@ const poolMin = parseInt(process.env.DB_POOL_MIN || '2', 10);
 const poolAcquireMs = parseInt(process.env.DB_POOL_ACQUIRE_MS || '60000', 10);
 const poolIdleMs = parseInt(process.env.DB_POOL_IDLE_MS || '15000', 10);
 
+const dbHost = testSettings ? testSettings.host : process.env.DB_HOST || 'localhost';
+const dbPort = testSettings ? testSettings.port : parseInt(process.env.DB_PORT || '5432', 10);
+
 const sequelize = new Sequelize(
   testSettings ? testSettings.database : process.env.DB_NAME || 'chairbord_solar',
   testSettings ? testSettings.username : process.env.DB_USER || 'postgres',
   testSettings ? testSettings.password : process.env.DB_PASSWORD || '',
   {
-    host: testSettings ? testSettings.host : process.env.DB_HOST || 'localhost',
-    port: testSettings ? testSettings.port : parseInt(process.env.DB_PORT || '5432', 10),
+    host: dbHost,
+    port: dbPort,
+    ...replicationOptions(dbHost, dbPort),
     dialect: 'postgres',
     logging: process.env.DB_LOGGING === 'true' ? console.log : false,
     pool: {
@@ -46,5 +51,7 @@ const sequelize = new Sequelize(
       : {}
   }
 );
+
+attachReplicaRouting(sequelize);
 
 export default sequelize;

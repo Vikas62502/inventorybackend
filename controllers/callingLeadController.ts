@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { Op, QueryTypes, Sequelize, WhereOptions } from 'sequelize';
+import { onClusterMessage, publishClusterMessage } from '../utils/clusterBus';
 import { v4 as uuidv4 } from 'uuid';
 import XLSX from 'xlsx';
 import {
@@ -1393,11 +1394,12 @@ const adoptAndAssignDuplicateUploadLeadsForBatch = async ({
       },
       transaction
     });
+    const adopted = new Set(adoptedLeadIds);
     for (const row of dupRows) {
       const mobile = normalizeMobile(row.customerMobile);
       if (!mobile) continue;
       const lead = leadByMobile.get(mobile);
-      if (!lead || !adoptedLeadIds.includes(lead.id)) continue;
+      if (!lead || !adopted.has(lead.id)) continue;
       await row.update({ leadId: lead.id }, { transaction });
     }
   }
@@ -3642,21 +3644,23 @@ export const uploadCallingLeadsCsv = async (req: Request, res: Response): Promis
     });
 
     const activeCountByDealer = new Map<string, number>();
-    if (!roundRobinAll) {
-      for (const dealerId of dealerIds) {
-        const openCount = await DealerLeadAssignment.count({
-          where: {
-            [Op.and]: [
-              {
-                dealerId,
-                status: { [Op.in]: ['assigned', 'active', 'in_progress'] }
-              },
-              LATEST_ASSIGNMENT_OWNERSHIP_CLAUSE
-            ]
-          }
-        });
-        activeCountByDealer.set(dealerId, openCount);
-      }
+    if (!roundRobinAll && dealerIds.length) {
+      const counts = (await DealerLeadAssignment.findAll({
+        attributes: ['dealerId', [Sequelize.fn('COUNT', Sequelize.col('DealerLeadAssignment.id')), 'openCount']],
+        where: {
+          [Op.and]: [
+            {
+              dealerId: { [Op.in]: dealerIds },
+              status: { [Op.in]: ['assigned', 'active', 'in_progress'] }
+            },
+            LATEST_ASSIGNMENT_OWNERSHIP_CLAUSE
+          ]
+        },
+        group: ['DealerLeadAssignment.dealerId'],
+        raw: true
+      })) as unknown as Array<{ dealerId: string; openCount: string | number }>;
+      for (const dealerId of dealerIds) activeCountByDealer.set(dealerId, 0);
+      for (const row of counts) activeCountByDealer.set(String(row.dealerId), Number(row.openCount) || 0);
     }
     let dealerCursor = 0;
 
@@ -4887,6 +4891,13 @@ const dealerQueueSnapshotKey = (
 ) => `${dealerId}|${recentActionsLimit}|${allocate ? 1 : 0}|${excludeLeadId || ''}|${light ? 1 : 0}`;
 
 const invalidateDealerQueueSnapshots = (dealerId: string) => {
+  publishClusterMessage('dealer-queue:invalidate', dealerId);
+  dropDealerQueueSnapshots(dealerId);
+};
+
+onClusterMessage('dealer-queue:invalidate', (dealerId: string) => dropDealerQueueSnapshots(String(dealerId)));
+
+const dropDealerQueueSnapshots = (dealerId: string) => {
   dealerQueueSnapshotEpoch.set(dealerId, (dealerQueueSnapshotEpoch.get(dealerId) || 0) + 1);
   const prefix = `${dealerId}|`;
   for (const key of dealerQueueSnapshotCache.keys()) {

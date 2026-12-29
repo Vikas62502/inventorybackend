@@ -1,4 +1,5 @@
 import express, { Router } from 'express';
+import { loginRateLimit, passwordResetRateLimit } from '../middleware/loginRateLimit';
 import { login, getCurrentUser, forgotPassword, resetPassword, changePassword, getAgentDealerMapping } from '../controllers/authController';
 import { authenticate } from '../middleware/auth';
 import { redisGetCache } from '../middleware/redisGetCache';
@@ -44,7 +45,7 @@ const router: Router = express.Router();
  *       401:
  *         description: Invalid credentials
  */
-router.post('/login', validate(loginSchema), login);
+router.post('/login', loginRateLimit, validate(loginSchema), login);
 
 /**
  * @swagger
@@ -107,7 +108,7 @@ router.get('/agent-dealer', authenticate, redisGetCache, getAgentDealerMapping);
  *       400:
  *         description: Validation error
  */
-router.post('/forgot-password', validate(forgotPasswordSchema), forgotPassword);
+router.post('/forgot-password', passwordResetRateLimit, validate(forgotPasswordSchema), forgotPassword);
 
 /**
  * @swagger
@@ -137,7 +138,7 @@ router.post('/forgot-password', validate(forgotPasswordSchema), forgotPassword);
  *       400:
  *         description: Validation error or invalid token
  */
-router.post('/reset-password', validate(resetPasswordSchema), resetPassword);
+router.post('/reset-password', passwordResetRateLimit, validate(resetPasswordSchema), resetPassword);
 
 /**
  * @swagger

@@ -32,7 +32,7 @@ export async function redisGetCache(req: Request, res: Response, next: NextFunct
   }
 
   const release = flight.wait ? () => undefined : flight.release;
-  rememberListResponse(req, res, scope, release);
-  res.on('finish', release);
+  rememberListResponse(req, res, scope, release, flightKey);
+  res.on('close', release);
   next();
 }

@@ -79,10 +79,15 @@ import metaLeadAdsRoutes from './routes/metaLeadAdsRoutes';
 import deepcallWebhookRoutes from './routes/deepcallWebhookRoutes';
 import { startDeepcallSyncScheduler } from './utils/deepcall/sync';
 import { bumpListCacheVersion, listCacheFamiliesToBump } from './utils/redisListCache';
+import { isClusterLeader } from './utils/clusterBus';
+import { enqueueJob, registerJob, startJobQueue, stopJobQueue } from './utils/jobQueue';
+import { dbRouting } from './middleware/dbRouting';
+import { closeShards } from './config/shards';
 import deepcallRoutes from './routes/deepcallRoutes';
 
 const app: Application = express();
 const PORT = process.env.PORT || 3000;
+app.disable('x-powered-by');
 
 const getApiDomain = (requestPath: string): string => {
   const cleanPath = requestPath.split('?')[0];
@@ -114,7 +119,9 @@ app.use(cors({
       callback(new Error('Not allowed by CORS'));
     }
   },
-  credentials: true
+  credentials: true,
+  // Browsers reuse the preflight answer instead of sending OPTIONS before each call.
+  maxAge: 7200
 }));
 // Meta Lead Ads webhooks need the exact raw bytes for X-Hub-Signature-256.
 // Mounted before JSON parsing so other routes keep the existing body parsers.
@@ -137,8 +144,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.json = ((body: unknown) => {
     if (res.headersSent) return originalJson(body);
     const payload = JSON.stringify(body);
-    if (payload.length < 1024) return originalJson(body);
-    zlib.gzip(payload, (error, compressed) => {
+    if (payload === undefined) return originalJson(body);
+    if (payload.length < 1024) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(payload);
+    }
+    zlib.gzip(payload, { level: 5 }, (error, compressed) => {
       if (error || res.headersSent) {
         originalJson(body);
         return;
@@ -157,7 +168,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use('/api/webhooks/deepcall', deepcallWebhookRoutes);
 
 // Serve uploaded files
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/uploads', express.static(path.join(__dirname, 'uploads'), { maxAge: '1d' }));
 
 // Swagger UI
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {
@@ -212,6 +223,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
   next();
 });
+
+app.use(dbRouting);
 
 // API Routes (Inventory System) - Separate login endpoint
 app.use('/api/inventory-auth', authRoutes); // /api/inventory-auth/login for Inventory System (legacy, also works via /api/auth/login)
@@ -402,6 +415,34 @@ app.post('/api/send-sms', (req: Request, res: Response) => {
  *             schema:
  *               $ref: '#/components/schemas/ErrorResponse'
  */
+type ApprovalEmailJob = {
+  quotationId: string;
+  to?: string;
+  cc?: string | string[];
+  kind: 'consent' | 'approved';
+};
+
+registerJob<ApprovalEmailJob>('approval-email', async ({ quotationId, to, cc, kind }) => {
+  const result = await sendQuotationApprovalEmail({ quotationId, to, cc, kind });
+  // §CG — stamp consent even when send is async (Admin Actions "Done").
+  if (kind !== 'consent') return;
+  try {
+    await Quotation.update(
+      {
+        consentEmailSentAt: new Date(),
+        consentEmailSentTo: result.to
+      },
+      { where: { id: quotationId } }
+    );
+  } catch (stampErr) {
+    const stampMsg = stampErr instanceof Error ? stampErr.message : String(stampErr);
+    logger.warn('Could not stamp consentEmailSentAt (background)', {
+      quotationId,
+      message: stampMsg
+    });
+  }
+});
+
 app.post('/api/send-approval-email', async (req: Request, res: Response) => {
   try {
     const body = (req.body || {}) as Record<string, unknown>;
@@ -431,35 +472,15 @@ app.post('/api/send-approval-email', async (req: Request, res: Response) => {
         message: 'Approval email queued',
         data: { quotationId, queued: true, kind }
       });
-      void sendQuotationApprovalEmail({
+      void enqueueJob<ApprovalEmailJob>('approval-email', {
         quotationId,
         to: toOverride || undefined,
         cc: body.cc as string | string[] | undefined,
         kind
-      })
-        .then(async (result) => {
-          // §CG — stamp consent even when send is async (Admin Actions "Done").
-          if (kind !== 'consent') return;
-          try {
-            await Quotation.update(
-              {
-                consentEmailSentAt: new Date(),
-                consentEmailSentTo: result.to
-              },
-              { where: { id: quotationId } }
-            );
-          } catch (stampErr) {
-            const stampMsg = stampErr instanceof Error ? stampErr.message : String(stampErr);
-            logger.warn('Could not stamp consentEmailSentAt (background)', {
-              quotationId,
-              message: stampMsg
-            });
-          }
-        })
-        .catch((error) => {
-          const message = error instanceof Error ? error.message : 'Failed to send approval email';
-          logger.error('Send approval email failed (background)', { error: message, quotationId });
-        });
+      }).catch((error) => {
+        const message = error instanceof Error ? error.message : 'Failed to queue approval email';
+        logger.error('Send approval email failed (background)', { error: message, quotationId });
+      });
       return;
     }
 
@@ -908,7 +929,11 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction): void =>
 const httpServer = attachRealtimeServer(app, allowedOrigins);
 void sequelizeBootstrap.then(() => {
   const listenPort = Number(PORT) || 3000;
-  httpServer.listen(listenPort, '0.0.0.0', () => {
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+  httpServer.listen(listenPort, process.env.CLUSTER_WORKER_INDEX ? '127.0.0.1' : '0.0.0.0', () => {
+    process.send?.({ __ready: true });
+    startJobQueue();
     logger.info('Server started', {
       port: listenPort,
       environment: process.env.NODE_ENV || 'development',
@@ -916,6 +941,8 @@ void sequelizeBootstrap.then(() => {
       swaggerUrl: `http://localhost:${listenPort}/api-docs`,
       websocketPath: `http://localhost:${listenPort}/socket.io`
     });
+    // Scheduled jobs run once, on the first worker only.
+    if (!isClusterLeader()) return;
     // Meta Lead Ads: webhook queue + recovery sync. Sheet auto-sync is retired.
     startMetaLeadWebhookWorker();
     startMetaLeadAutoSyncCron();
@@ -947,7 +974,8 @@ createGracefulShutdown({
       }
     },
     { name: 'http-server', timeoutMs: 2_500, run: () => closeRealtimeServer(httpServer) },
-    { name: 'database', timeoutMs: 1_000, run: () => sequelize.close() }
+    { name: 'job-queue', timeoutMs: 500, run: () => stopJobQueue(400) },
+    { name: 'database', timeoutMs: 1_000, run: async () => { await closeShards(); await sequelize.close(); } }
   ]
 }).register();
 

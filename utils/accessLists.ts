@@ -179,22 +179,25 @@ const profileFromRow = (row: any, fallbackRole: string): FoundAssignable => ({
   emailVerified: row.emailVerified
 });
 
-const findByIds = async (ids: string[]): Promise<FoundAssignable | null> => {
-  for (const id of ids) {
-    const dealer = await Dealer.findByPk(id);
+/** One query for all candidate ids, returned in the caller's priority order. */
+const rowsInIdOrder = async <T extends { id: any }>(model: any, ids: string[]): Promise<T[]> => {
+  if (!ids.length) return [];
+  const rows = (await model.findAll({ where: { id: ids } })) as T[];
+  const byId = new Map(rows.map((row) => [String(row.id), row]));
+  return ids.map((id) => byId.get(id)).filter((row): row is T => Boolean(row));
+};
+
+const findByIds = async (ids: string[], skipDealers = false): Promise<FoundAssignable | null> => {
+  if (!skipDealers) {
+    const [dealer] = await rowsInIdOrder<any>(Dealer, ids);
     if (dealer) return profileFromRow(dealer, 'dealer');
   }
-  for (const id of ids) {
-    const visitor = await Visitor.findByPk(id);
-    if (visitor) return profileFromRow(visitor, 'visitor');
-  }
-  for (const id of ids) {
-    const ops = await AccountManager.findByPk(id);
-    if (ops) return profileFromRow(ops, ops.role || 'account-management');
-  }
-  for (const id of ids) {
-    const user = await User.findByPk(id).catch(() => null);
-    if (!user) continue;
+  const [visitor] = await rowsInIdOrder<any>(Visitor, ids);
+  if (visitor) return profileFromRow(visitor, 'visitor');
+  const [ops] = await rowsInIdOrder<any>(AccountManager, ids);
+  if (ops) return profileFromRow(ops, ops.role || 'account-management');
+  const users = await rowsInIdOrder<any>(User, ids).catch(() => []);
+  for (const user of users) {
     const byName = await findByUsername(String(user.username || ''));
     if (byName) return byName;
   }
@@ -258,8 +261,18 @@ export const loadQuotationEligibleDealers = async (ids: string[]): Promise<Quota
   const profiles: QuotationAssignable[] = [];
   const seen = new Set<string>();
 
+  const candidatesByToken = new Map(unique.map((token) => [token, dealerIdCandidates(token)]));
+  const allCandidates = Array.from(new Set(Array.from(candidatesByToken.values()).flat()));
+  const knownDealers = new Map(
+    (await rowsInIdOrder<any>(Dealer, allCandidates)).map((row) => [String(row.id), row])
+  );
+
   for (const token of unique) {
-    const found = (await findByIds(dealerIdCandidates(token))) || (await findByUsername(token));
+    const candidates = candidatesByToken.get(token) || [];
+    const knownId = candidates.find((id) => knownDealers.has(id));
+    const found = knownId
+      ? profileFromRow(knownDealers.get(knownId), 'dealer')
+      : (await findByIds(candidates, true)) || (await findByUsername(token));
     if (!found || !found.isActive) {
       missing.push(token);
       continue;

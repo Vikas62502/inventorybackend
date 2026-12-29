@@ -1927,6 +1927,22 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
       }
     ];
 
+    // Count and page run together; the count skips joins it does not filter on.
+    const findPage = async (pageWhere: any, countIncludes: any[]) => {
+      const [rows, count] = await Promise.all([
+        Quotation.findAll({
+          where: pageWhere,
+          include: listIncludes,
+          limit,
+          offset,
+          order: listOrder,
+          attributes: { exclude: ['systemHistory', 'subsidyCheques'] }
+        }),
+        Quotation.count({ where: pageWhere, include: countIncludes })
+      ]);
+      return { rows, count };
+    };
+    const customerCountIncludes = [{ ...listIncludes[0], attributes: [] }];
     let quotations;
     if (search) {
       // Search by quotation ID or customer name/mobile
@@ -1944,23 +1960,9 @@ export const getQuotations = async (req: Request, res: Response): Promise<void> 
           }
         ]
       };
-      quotations = await Quotation.findAndCountAll({
-        where: whereWithSearch,
-        include: listIncludes,
-        limit,
-        offset,
-        order: listOrder,
-        attributes: { exclude: ['systemHistory', 'subsidyCheques'] }
-      });
+      quotations = await findPage(whereWithSearch, customerCountIncludes);
     } else {
-      quotations = await Quotation.findAndCountAll({
-        where,
-        include: listIncludes,
-        limit,
-        offset,
-        order: listOrder,
-        attributes: { exclude: ['systemHistory', 'subsidyCheques'] }
-      });
+      quotations = await findPage(where, cities.length ? customerCountIncludes : []);
     }
 
     const quotationIds = quotations.rows.map((q: any) => String(q.id));

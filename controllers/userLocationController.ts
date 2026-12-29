@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { QueryTypes } from 'sequelize';
-import sequelize from '../config/database';
+import { allLocationStores, shardFor } from '../config/shards';
 import { Dealer } from '../models/index-quotation';
 import { logError } from '../utils/loggerHelper';
 
@@ -13,13 +13,15 @@ function fail(res: Response, status: number, code: string, message: string): voi
   res.status(status).json({ success: false, error: { code, message } });
 }
 
+const istFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+});
+
 function istYmd(date: Date): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(date);
+  return istFormatter.format(date);
 }
 
 async function resolveUserName(req: Request): Promise<string> {
@@ -87,7 +89,8 @@ export const saveMyLocationPoints = async (req: Request, res: Response): Promise
       replacements[`at${i}`] = p.recordedAt.toISOString();
       replacements[`day${i}`] = istYmd(p.recordedAt);
     });
-    await sequelize.query(
+    const store = await shardFor(userId);
+    await store.query(
       `INSERT INTO user_location_points
         (user_id, user_role, user_name, latitude, longitude, accuracy, source, recorded_at, day_ist)
        VALUES ${values.join(', ')}`,
@@ -129,13 +132,26 @@ export const getAdminLocationDay = async (req: Request, res: Response): Promise<
       fail(res, 400, 'LOC_400', 'date must be YYYY-MM-DD');
       return;
     }
-    const rows = await sequelize.query<PointRow>(
-      `SELECT user_id, user_role, user_name, latitude, longitude, accuracy, source, recorded_at
-         FROM user_location_points
-        WHERE day_ist = :date
-        ORDER BY user_id, recorded_at`,
-      { replacements: { date }, type: QueryTypes.SELECT }
+    const stores = await allLocationStores();
+    const parts = await Promise.all(
+      stores.map((store) =>
+        store.query<PointRow>(
+          `SELECT user_id, user_role, user_name, latitude, longitude, accuracy, source, recorded_at
+             FROM user_location_points
+            WHERE day_ist = :date
+            ORDER BY user_id, recorded_at`,
+          { replacements: { date }, type: QueryTypes.SELECT }
+        )
+      )
     );
+    const rows = parts.length === 1 ? parts[0] : parts.flat();
+    if (parts.length > 1) {
+      rows.sort(
+        (a, b) =>
+          a.user_id.localeCompare(b.user_id) ||
+          new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime()
+      );
+    }
 
     const byUser = new Map<
       string,

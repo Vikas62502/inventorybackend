@@ -314,8 +314,7 @@ const getWorkflowQueue = async (
         as: 'customer',
         attributes: ['id', 'firstName', 'lastName', 'mobile', 'email', 'streetAddress', 'city', 'state', 'pincode']
       },
-      { model: QuotationProduct, as: 'products', required: false },
-      { model: CustomPanel, as: 'customPanels', required: false, separate: true }
+      { model: QuotationProduct, as: 'products', required: false }
     ];
     // §M — Final confirmation only when media opted in.
     if (includeMedia) {
@@ -379,13 +378,26 @@ const getWorkflowQueue = async (
       });
     }
 
-    const quotations = await Quotation.findAndCountAll({
-      where,
-      include: includes,
-      order: [[orderByField, sortOrder]],
-      limit,
-      offset
-    });
+    const [queueRows, queueCount] = await Promise.all([
+      Quotation.findAll({ where, include: includes, order: [[orderByField, sortOrder]], limit, offset }),
+      Quotation.count({
+        where,
+        include: search ? [{ model: Customer, as: 'customer', attributes: [], required: false }] : []
+      })
+    ]);
+    const quotations = { rows: queueRows, count: queueCount };
+    const queueIds = queueRows.map((q: any) => String(q.id));
+    const [customPanelRows, siteAdditionByQuotationId] = await Promise.all([
+      queueIds.length ? CustomPanel.findAll({ where: { quotationId: { [Op.in]: queueIds } } }) : Promise.resolve([]),
+      loadSiteAdditionFieldsMap(queueIds)
+    ]);
+    const customPanelsByQuotationId = new Map<string, any[]>();
+    for (const panel of customPanelRows as any[]) {
+      const qid = String(panel.quotationId);
+      const list = customPanelsByQuotationId.get(qid);
+      if (list) list.push(panel);
+      else customPanelsByQuotationId.set(qid, [panel]);
+    }
 
     // Metering Remaining / Loan·Cash due need Accounts installments (same as Admin list).
     const meteringPaymentPhaseMap = new Map<string, any[]>();
@@ -429,9 +441,6 @@ const getWorkflowQueue = async (
     const stepOtpByQuotationId = includeMedia
       ? await loadStepOtpVerificationsMap(quotations.rows.map((q: any) => String(q.id)))
       : new Map();
-    const siteAdditionByQuotationId = await loadSiteAdditionFieldsMap(
-      quotations.rows.map((q: any) => String(q.id))
-    );
     const meterRefByQuotationId = new Map<string, { ref: string | null; name: string | null }>();
     for (const q of quotations.rows as any[]) {
       const rawInstallationDocs = includeMedia
@@ -669,7 +678,7 @@ const getWorkflowQueue = async (
             location: primaryVisit?.location || null,
             visitLocation: primaryVisit?.visitLocation || null,
             locationLink: primaryVisit?.locationLink || null,
-            products: mapInstallerProducts(q.products, q.customPanels || []),
+            products: mapInstallerProducts(q.products, customPanelsByQuotationId.get(String(q.id)) || []),
             pricing: {
               subtotal: Number(q.subtotal || 0),
               totalAmount: Number(q.totalAmount || 0),
@@ -746,6 +755,32 @@ export const getInstallerQueue = async (req: Request, res: Response): Promise<vo
   await getWorkflowQueue(req, res, INSTALLER_RELEASE_STATUSES.join(','), {
     installationReadyForInstaller: true
   });
+};
+
+/**
+ * Approved-installation queue rows for one dealer. Accounts merges these onto its list,
+ * so the dealer leaser needs the same rows to show matching figures.
+ */
+export const loadDealerInstallerApprovedQueue = async (dealerId: string): Promise<unknown[]> => {
+  const fakeReq = {
+    query: { status: resolveInstallerQueueStatuses('approved'), page: '1', limit: '1000' }
+  } as unknown as Request;
+  let body: any = null;
+  const fakeRes = {
+    status() {
+      return fakeRes;
+    },
+    json(payload: unknown) {
+      body = payload;
+      return fakeRes;
+    }
+  } as unknown as Response;
+  await getWorkflowQueue(fakeReq, fakeRes, INSTALLER_RELEASE_STATUSES.join(','), {
+    installationReadyForInstaller: true,
+    dealerId
+  });
+  if (!body?.success) throw new Error('Failed to load installer queue for dealer leaser');
+  return Array.isArray(body.data?.quotations) ? body.data.quotations : [];
 };
 
 export const getBaldevQueue = async (req: Request, res: Response): Promise<void> => {

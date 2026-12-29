@@ -147,6 +147,12 @@ jobs:
             WHATSAPP_COMM_SEND_URL=${{ secrets.WHATSAPP_COMM_SEND_URL || 'https://comm.chairbordsolar.com/api/v1/whatsapp/send' }}
             WHATSAPP_COMM_API_KEY=${{ secrets.WHATSAPP_COMM_API_KEY || '' }}
             WHATSAPP_COMM_BEARER_TOKEN=${{ secrets.WHATSAPP_COMM_BEARER_TOKEN || '' }}
+
+            # Scaling (all optional)
+            REDIS_URL=${{ secrets.REDIS_URL || '' }}
+            WEB_CONCURRENCY=${{ secrets.WEB_CONCURRENCY || '1' }}
+            DB_READ_HOSTS=${{ secrets.DB_READ_HOSTS || '' }}
+            DB_SHARD_URLS=${{ secrets.DB_SHARD_URLS || '' }}
             EOF
             if [ -s "$PRESERVED_ENV" ]; then
               printf '\n' >> .env

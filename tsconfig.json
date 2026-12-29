@@ -29,6 +29,8 @@
   },
   "include": [
     "server.ts",
+    "cluster.ts",
+    "cluster.ts",
     "config/**/*.ts",
     "controllers/**/*.ts",
     "middleware/**/*.ts",

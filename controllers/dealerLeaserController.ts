@@ -8,9 +8,10 @@ import {
   SubvendorLeaserPayment
 } from '../models/index-quotation';
 import { logError } from '../utils/loggerHelper';
-import { publicLeaserPayment, publicSubvendor, roundInr } from '../utils/subvendorApi';
+import { publicLeaserPayment, publicLedger, publicSubvendor, roundInr } from '../utils/subvendorApi';
 import { loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
 import { loadDealerOfficeOtherExpenseFieldsMap } from '../utils/dealerOfficeOtherExpenses';
+import { loadDealerInstallerApprovedQueue } from './workflowController';
 
 const fail = (res: Response, status: number, code: string, message: string): void => {
   res.status(status).json({ success: false, error: { code, message } });
@@ -43,7 +44,7 @@ export const getMyDealerLeaser = async (req: Request, res: Response): Promise<vo
     if (!vendor) {
       res.json({
         success: true,
-        data: { dealerOffice: false, vendor: null, payments: [], files: [] }
+        data: { dealerOffice: false, vendor: null, payments: [], ledger: [], files: [] }
       });
       return;
     }
@@ -58,9 +59,16 @@ export const getMyDealerLeaser = async (req: Request, res: Response): Promise<vo
       order: [['createdAt', 'DESC']]
     });
     const ids = quotations.map((row) => String(row.id));
-    const [ledgerRows, payments, siteAddition, otherExpenses] = await Promise.all([
-      ids.length
-        ? SubvendorLedger.findAll({ where: { quotationId: { [Op.in]: ids } } })
+    // Accounts picks the current file per customer itself, so cover every approved file of this dealer.
+    const approvedRows = await Quotation.findAll({
+      where: { dealerId, status: 'approved' },
+      attributes: ['id'],
+      raw: true
+    });
+    const ledgerIds = approvedRows.map((row) => String(row.id));
+    const [ledgerRows, payments, siteAddition, otherExpenses, installerQueue] = await Promise.all([
+      ledgerIds.length
+        ? SubvendorLedger.findAll({ where: { quotationId: { [Op.in]: ledgerIds } } })
         : Promise.resolve([]),
       SubvendorLeaserPayment.findAll({
         where: { vendorId: vendor.id },
@@ -70,7 +78,8 @@ export const getMyDealerLeaser = async (req: Request, res: Response): Promise<vo
         ]
       }),
       loadSiteAdditionFieldsMap(ids),
-      loadDealerOfficeOtherExpenseFieldsMap(ids)
+      loadDealerOfficeOtherExpenseFieldsMap(ids),
+      loadDealerInstallerApprovedQueue(dealerId)
     ]);
     const ledgerById = new Map(ledgerRows.map((row) => [String(row.quotationId), row]));
 
@@ -114,6 +123,13 @@ export const getMyDealerLeaser = async (req: Request, res: Response): Promise<vo
         dealerOffice: true,
         vendor: publicSubvendor(vendor.get({ plain: true })),
         payments: payments.map((row) => publicLeaserPayment(row.get({ plain: true }))),
+        // Same ledger rows Accounts reads, limited to this dealer's files.
+        ledger: ledgerRows.map((row) => ({
+          ...publicLedger(row.get({ plain: true })),
+          dealerId,
+          dealer_id: dealerId
+        })),
+        installerQueue,
         files
       }
     });

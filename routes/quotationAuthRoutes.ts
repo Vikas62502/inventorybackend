@@ -1,4 +1,10 @@
 import express, { Router } from 'express';
+import {
+  loginOtpSendRateLimit,
+  loginOtpVerifyRateLimit,
+  loginRateLimit,
+  passwordResetRateLimit
+} from '../middleware/loginRateLimit';
 import { login, refreshToken, logout, changePassword, resetPassword, forgotPassword, sendLoginOtpCode, verifyLoginOtpCode } from '../controllers/quotationAuthController';
 import { getAgentDealerMapping } from '../controllers/authController';
 import { authenticate } from '../middleware/authQuotation';
@@ -51,9 +57,9 @@ const router: Router = express.Router();
  *                   code: AUTH_001
  *                   message: Invalid username or password
  */
-router.post('/login', validate(loginSchema), login);
-router.post('/login-otp/send', validate(loginOtpSendSchema), sendLoginOtpCode);
-router.post('/login-otp/verify', validate(loginOtpVerifySchema), verifyLoginOtpCode);
+router.post('/login', loginRateLimit, validate(loginSchema), login);
+router.post('/login-otp/send', loginOtpSendRateLimit, validate(loginOtpSendSchema), sendLoginOtpCode);
+router.post('/login-otp/verify', loginOtpVerifyRateLimit, validate(loginOtpVerifySchema), verifyLoginOtpCode);
 
 /**
  * @swagger
@@ -210,7 +216,7 @@ router.put('/change-password', authenticate, validate(changePasswordSchema), cha
  *       401:
  *         description: Invalid username or old password
  */
-router.post('/reset-password', validate(resetPasswordSchema), resetPassword);
+router.post('/reset-password', passwordResetRateLimit, validate(resetPasswordSchema), resetPassword);
 
 /**
  * @swagger
@@ -264,7 +270,7 @@ router.post('/reset-password', validate(resetPasswordSchema), resetPassword);
  *       401:
  *         description: Username or date of birth does not match our records
  */
-router.post('/forgot-password', validate(forgotPasswordSchema), forgotPassword);
+router.post('/forgot-password', passwordResetRateLimit, validate(forgotPasswordSchema), forgotPassword);
 
 /** Inventory agent → quotation dealer mapping (alias for stock-out / quotation dropdown). */
 router.get('/agent-dealer', authenticateInventory, redisGetCache, getAgentDealerMapping);

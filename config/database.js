@@ -23,13 +23,19 @@ const createSequelize = () => {
       dialectOptions: test.dialectOptions
     });
   }
-  return new Sequelize(
+  // Same read-replica routing as database.ts when running under ts-node.
+  const topology =
+    process.env.DB_READ_HOSTS && require.extensions['.ts'] ? require('./dataTopology') : null;
+  const instance = new Sequelize(
     process.env.DB_NAME || 'chairbord_solar',
     process.env.DB_USER || 'postgres',
     process.env.DB_PASSWORD || '',
     {
       host: process.env.DB_HOST || 'localhost',
       port: process.env.DB_PORT || 5432,
+      ...(topology
+        ? topology.replicationOptions(process.env.DB_HOST || 'localhost', process.env.DB_PORT || 5432)
+        : {}),
       dialect: 'postgres',
       logging: process.env.DB_LOGGING === 'true' ? console.log : false,
       pool: {
@@ -48,6 +54,8 @@ const createSequelize = () => {
         : {}
     }
   );
+  if (topology) topology.attachReplicaRouting(instance);
+  return instance;
 };
 
 const sequelize = createSequelize();

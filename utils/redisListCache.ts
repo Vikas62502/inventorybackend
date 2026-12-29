@@ -1,11 +1,14 @@
 import type { Request, Response } from 'express';
 import Redis from 'ioredis';
+import zlib from 'zlib';
+import { clusterBusEnabled, publishClusterMessage, onClusterMessage } from './clusterBus';
 
 const CACHE_TTL_SECONDS = 600;
 const MAX_CACHE_BYTES = 8_000_000;
 const VERSION_PREFIX = 'quotation:list-cache:version:';
 const VERSION_FRESH_MS = 250;
 const MEMORY_LIMIT = 400;
+const MEMORY_MAX_BYTES = Math.max(8, Number(process.env.LIST_CACHE_MEMORY_MB || 96)) * 1024 * 1024;
 const FLIGHT_WAIT_MS = 20_000;
 
 const QUOTATION_FAMILIES = [
@@ -23,9 +26,11 @@ const QUOTATION_FAMILIES = [
   'config'
 ];
 
-type MemoryEntry = { expiresAt: number; payload: string };
+type MemoryEntry = { expiresAt: number; payload: string; gzip?: Buffer; bytes: number };
 
 const memory = new Map<string, MemoryEntry>();
+let memoryBytes = 0;
+const stats = { hits: 0, misses: 0 };
 const memoryVersions = new Map<string, number>();
 const cachedVersions = new Map<string, { value: string; at: number }>();
 const inflight = new Map<string, Promise<void>>();
@@ -54,11 +59,18 @@ function getRedis(): Redis | null {
   return redis;
 }
 
-async function withRedis<T>(task: (client: Redis) => Promise<T>): Promise<T | null> {
+let redisConnecting: Promise<void> | null = null;
+
+export async function withRedis<T>(task: (client: Redis) => Promise<T>): Promise<T | null> {
   const client = getRedis();
   if (!client) return null;
   try {
-    if (client.status === 'wait' || client.status === 'end') await client.connect();
+    if (!redisConnecting && (client.status === 'wait' || client.status === 'end')) {
+      redisConnecting = client.connect().finally(() => {
+        redisConnecting = null;
+      });
+    }
+    if (redisConnecting) await redisConnecting;
     return await task(client);
   } catch {
     redisRetryAt = Date.now() + 5000;
@@ -89,22 +101,50 @@ export function listCacheFamily(path: string): string {
   return parts[0] || 'api';
 }
 
-function rememberMemory(key: string, payload: string): void {
-  if (memory.size >= MEMORY_LIMIT) {
-    const oldest = memory.keys().next().value;
-    if (oldest) memory.delete(oldest);
-  }
-  memory.set(key, { payload, expiresAt: Date.now() + CACHE_TTL_SECONDS * 1000 });
+function forgetMemory(key: string): void {
+  const entry = memory.get(key);
+  if (!entry) return;
+  memoryBytes -= entry.bytes;
+  memory.delete(key);
 }
 
-function readMemory(key: string): string | null {
+function rememberMemory(key: string, payload: string): MemoryEntry {
+  forgetMemory(key);
+  const entry: MemoryEntry = { payload, expiresAt: Date.now() + CACHE_TTL_SECONDS * 1000, bytes: payload.length * 2 };
+  memory.set(key, entry);
+  memoryBytes += entry.bytes;
+  while (memory.size > 1 && (memory.size > MEMORY_LIMIT || memoryBytes > MEMORY_MAX_BYTES)) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    forgetMemory(oldest);
+  }
+  if (payload.length >= 1024) {
+    // Compress once so later hits skip both JSON work and gzip.
+    zlib.gzip(payload, { level: 5 }, (error, compressed) => {
+      if (error || memory.get(key) !== entry) return;
+      entry.gzip = compressed;
+      entry.bytes += compressed.length;
+      memoryBytes += compressed.length;
+    });
+  }
+  return entry;
+}
+
+function readMemory(key: string): MemoryEntry | null {
   const hit = memory.get(key);
   if (!hit) return null;
   if (hit.expiresAt <= Date.now()) {
-    memory.delete(key);
+    forgetMemory(key);
     return null;
   }
-  return hit.payload;
+  // Refresh LRU position.
+  memory.delete(key);
+  memory.set(key, hit);
+  return hit;
+}
+
+export function listCacheStats() {
+  return { ...stats, entries: memory.size, memoryBytes };
 }
 
 function memoryVersion(family: string): number {
@@ -152,41 +192,62 @@ export function beginListCacheFlight(key: string): { wait: Promise<void> | null;
 }
 
 export async function waitForListCacheFlight(wait: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
   await Promise.race([
     wait,
     new Promise<void>((resolve) => {
-      setTimeout(resolve, FLIGHT_WAIT_MS);
+      timer = setTimeout(resolve, FLIGHT_WAIT_MS);
     })
   ]);
+  if (timer) clearTimeout(timer);
 }
 
-function sendCachedPayload(res: Response, raw: string, source: 'memory' | 'redis'): boolean {
-  try {
-    res.setHeader('X-List-Cache', source);
-    res.json(JSON.parse(raw));
-    return true;
-  } catch {
-    return false;
+function sendCachedPayload(req: Request, res: Response, entry: MemoryEntry, source: 'memory' | 'redis'): boolean {
+  stats.hits += 1;
+  res.setHeader('X-List-Cache', source);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  const wantsGzip = String(req.headers['accept-encoding'] || '').includes('gzip');
+  if (wantsGzip && entry.gzip) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.send(entry.gzip);
+  } else if (wantsGzip && entry.payload.length >= 1024) {
+    zlib.gzip(entry.payload, { level: 5 }, (error, compressed) => {
+      if (res.headersSent) return;
+      if (error) {
+        res.send(entry.payload);
+        return;
+      }
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(compressed);
+    });
+  } else {
+    res.send(entry.payload);
   }
+  return true;
 }
 
 export async function sendCachedList(req: Request, res: Response, scope: string): Promise<boolean> {
   const version = await cacheVersion(listCacheFamily(scope));
   const key = cacheKey(req, scope, version);
   const local = readMemory(key);
-  if (local) return sendCachedPayload(res, local, 'memory');
+  if (local) return sendCachedPayload(req, res, local, 'memory');
 
   const remote = await withRedis((client) => client.get(key));
-  if (!remote) return false;
-  rememberMemory(key, remote);
-  return sendCachedPayload(res, remote, 'redis');
+  if (!remote) {
+    stats.misses += 1;
+    return false;
+  }
+  return sendCachedPayload(req, res, rememberMemory(key, remote), 'redis');
 }
 
 export function rememberListResponse(
   req: Request,
   res: Response,
   scope: string,
-  onStored?: () => void
+  onStored?: () => void,
+  flightKey?: string
 ): void {
   const originalJson = res.json.bind(res);
   res.json = ((body: unknown) => {
@@ -195,8 +256,9 @@ export function rememberListResponse(
         try {
           const payload = JSON.stringify(body);
           if (payload.length > MAX_CACHE_BYTES) return;
-          const version = await cacheVersion(listCacheFamily(scope));
-          const key = cacheKey(req, scope, version);
+          // Store under the version seen when the read started, so a write that
+          // landed mid-read cannot be hidden behind stale data.
+          const key = flightKey || cacheKey(req, scope, await cacheVersion(listCacheFamily(scope)));
           rememberMemory(key, payload);
           await withRedis((client) => client.set(key, payload, 'EX', CACHE_TTL_SECONDS));
         } catch {
@@ -216,26 +278,39 @@ function dropFamilyMemory(family: string): void {
   const needle = `quotation:list:/api/${family}`;
   for (const key of memory.keys()) {
     if (key.startsWith(needle) || key.includes(`:/api/${family}/`) || key.includes(`:/api/${family}:`)) {
-      memory.delete(key);
+      forgetMemory(key);
     }
   }
 }
 
-export async function bumpListCacheVersion(families: string[] = QUOTATION_FAMILIES): Promise<void> {
-  const unique = Array.from(new Set(families.filter(Boolean)));
-  for (const family of unique) {
+function bumpLocalVersions(families: string[]): void {
+  for (const family of families) {
     const nextMemory = memoryVersion(family) + 1;
     memoryVersions.set(family, nextMemory);
     cachedVersions.set(family, { value: String(nextMemory), at: Date.now() });
     dropFamilyMemory(family);
   }
+}
+
+onClusterMessage('cache:bump', (families) => {
+  if (!Array.isArray(families)) return;
+  bumpLocalVersions(families.map(String));
+  for (const family of families) cachedVersions.delete(String(family));
+});
+
+export async function bumpListCacheVersion(families: string[] = QUOTATION_FAMILIES): Promise<void> {
+  const unique = Array.from(new Set(families.filter(Boolean)));
+  bumpLocalVersions(unique);
   await withRedis(async (client) => {
-    for (const family of unique) {
-      const next = await client.incr(`${VERSION_PREFIX}${family}`);
-      cachedVersions.set(family, { value: String(next), at: Date.now() });
-    }
+    const pipeline = client.pipeline();
+    for (const family of unique) pipeline.incr(`${VERSION_PREFIX}${family}`);
+    const results = (await pipeline.exec()) || [];
+    results.forEach(([error, next], index) => {
+      if (!error && next != null) cachedVersions.set(unique[index], { value: String(next), at: Date.now() });
+    });
     return unique.length;
   });
+  if (clusterBusEnabled()) publishClusterMessage('cache:bump', unique);
 }
 
 export function listCacheFamiliesToBump(method: string, path: string): string[] {
@@ -245,6 +320,7 @@ export function listCacheFamiliesToBump(method: string, path: string): string[] 
   if (clean.startsWith('/api/auth')) return [];
   if (clean.startsWith('/api/inventory-auth')) return [];
   if (clean.startsWith('/api/webhooks/')) return [];
+  if (clean.startsWith('/api/location')) return [];
 
   const family = listCacheFamily(clean);
   const touchesQuotations =

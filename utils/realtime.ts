@@ -1,6 +1,7 @@
 import { createServer, Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import { clusterBusEnabled, isClusterLeader, onClusterMessage, publishClusterMessage } from './clusterBus';
 
 let io: SocketIOServer | null = null;
 
@@ -159,6 +160,8 @@ export const shouldEmitLiveUi = (method: string, requestPath: string, statusCode
   const path = cleanPath(requestPath);
   if (!path.startsWith('/api/')) return false;
   if (AUTH_PATH.test(path)) return false;
+  // GPS pings arrive constantly; the road map polls on its own.
+  if (path.startsWith('/api/location')) return false;
   if (String(method).toUpperCase() === 'POST' && HR_DEALER_SEARCH.test(path)) return false;
   return true;
 };
@@ -247,6 +250,18 @@ export const emitLiveUiMutation = (payload: LiveUiMutationPayload): void => {
 };
 
 export const emitRealtime = (event: string, payload: unknown, room?: string | string[]): void => {
+  if (clusterBusEnabled() && !isClusterLeader()) {
+    publishClusterMessage('realtime', { event, payload, room });
+    return;
+  }
+  emitLocal(event, payload, room);
+};
+
+onClusterMessage('realtime', (msg: { event: string; payload: unknown; room?: string | string[] }) => {
+  if (isClusterLeader()) emitLocal(msg.event, msg.payload, msg.room);
+});
+
+const emitLocal = (event: string, payload: unknown, room?: string | string[]): void => {
   if (!io) return;
   if (!room) {
     io.emit(event, payload);

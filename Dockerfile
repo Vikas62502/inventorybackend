@@ -70,4 +70,4 @@ RUN mkdir -p uploads secrets
 EXPOSE 3000
 
 # node as PID 1 receives SIGTERM/SIGINT so graceful shutdown can run
-CMD ["node", "dist/server.js"]
+CMD ["node", "dist/cluster.js"]
