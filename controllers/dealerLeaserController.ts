@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Op } from 'sequelize';
 import {
   Customer,
+  Dealer,
   Quotation,
   Subvendor,
   SubvendorLedger,
@@ -12,6 +13,8 @@ import { publicLeaserPayment, publicLedger, publicSubvendor, roundInr } from '..
 import { loadSiteAdditionFieldsMap } from '../utils/siteAdditionExpenses';
 import { loadDealerOfficeOtherExpenseFieldsMap } from '../utils/dealerOfficeOtherExpenses';
 import { loadDealerInstallerApprovedQueue } from './workflowController';
+import { buildWorkflowPermissionContext, resolveAccountsListScopeFilter } from '../utils/moduleFieldPermissions';
+import { canAccessSection, hasAdminPanelAccess } from '../utils/userAccess';
 
 const fail = (res: Response, status: number, code: string, message: string): void => {
   res.status(status).json({ success: false, error: { code, message } });
@@ -135,6 +138,96 @@ export const getMyDealerLeaser = async (req: Request, res: Response): Promise<vo
     });
   } catch (error) {
     logError('GET /dealers/me/leaser failed', error, { dealerId });
+    fail(res, 500, 'SYS_001', 'Failed to load Dealer Office leaser');
+  }
+};
+
+/**
+ * GET /api/account-management/dealer-office-leaser
+ * Read-only Dealer Office leaser for Accounts users whose access is limited
+ * (Selected one / Only there). Everyone-scope users get scoped: false.
+ */
+export const getAccountsDealerOfficeLeaser = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const accessLike = {
+      role: req.user?.role ?? req.dealer?.role,
+      access: (req.user as any)?.access ?? (req.dealer as any)?.access,
+      username: req.user?.username ?? req.dealer?.username
+    };
+    if (req.user?.role !== 'account-management' && !hasAdminPanelAccess(req) && !canAccessSection(accessLike, 'accounts')) {
+      fail(res, 403, 'AUTH_004', 'Insufficient permissions');
+      return;
+    }
+
+    const permCtx = await buildWorkflowPermissionContext(req);
+    const scope = resolveAccountsListScopeFilter(permCtx.moduleFieldPermissions, permCtx);
+    if (scope.kind === 'everyone') {
+      res.json({ success: true, data: { scoped: false, subvendors: [], payments: [], ledger: [] } });
+      return;
+    }
+
+    const dealerIds = new Set<string>();
+    if (scope.kind === 'dealerIds') scope.dealerIds.forEach((id) => dealerIds.add(String(id)));
+    if (scope.kind === 'self') dealerIds.add(String(scope.dealerId));
+    if (scope.kind === 'office') {
+      const officeDealers = await Dealer.findAll({
+        where: { officeLocation: scope.officeLocation } as any,
+        attributes: ['id'],
+        raw: true
+      });
+      officeDealers.forEach((row) => dealerIds.add(String(row.id)));
+      if (permCtx.userId) dealerIds.add(String(permCtx.userId));
+    }
+    if (req.dealer?.id && permCtx.userId && dealerIds.has(String(permCtx.userId))) {
+      dealerIds.add(String(req.dealer.id));
+    }
+
+    const vendors = dealerIds.size
+      ? await Subvendor.findAll({
+          where: { kind: 'office_inside', dealerId: { [Op.in]: Array.from(dealerIds) } },
+          order: [['name', 'ASC']]
+        })
+      : [];
+    const vendorIds = vendors.map((row) => row.id);
+    const vendorDealerIds = vendors.map((row) => String(row.dealerId || '')).filter(Boolean);
+
+    const approvedRows = vendorDealerIds.length
+      ? await Quotation.findAll({
+          where: { dealerId: { [Op.in]: vendorDealerIds }, status: 'approved' },
+          attributes: ['id', 'dealerId'],
+          raw: true
+        })
+      : [];
+    const dealerByQuotation = new Map(approvedRows.map((row) => [String(row.id), String(row.dealerId)]));
+    const [ledgerRows, payments] = await Promise.all([
+      dealerByQuotation.size
+        ? SubvendorLedger.findAll({ where: { quotationId: { [Op.in]: Array.from(dealerByQuotation.keys()) } } })
+        : Promise.resolve([]),
+      vendorIds.length
+        ? SubvendorLeaserPayment.findAll({
+            where: { vendorId: { [Op.in]: vendorIds } },
+            order: [
+              ['sortOrder', 'ASC'],
+              ['createdAt', 'ASC']
+            ]
+          })
+        : Promise.resolve([])
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        scoped: true,
+        subvendors: vendors.map((row) => publicSubvendor(row.get({ plain: true }))),
+        payments: payments.map((row) => publicLeaserPayment(row.get({ plain: true }))),
+        ledger: ledgerRows.map((row) => {
+          const dealerId = dealerByQuotation.get(String(row.quotationId)) || null;
+          return { ...publicLedger(row.get({ plain: true })), dealerId, dealer_id: dealerId };
+        })
+      }
+    });
+  } catch (error) {
+    logError('GET /account-management/dealer-office-leaser failed', error);
     fail(res, 500, 'SYS_001', 'Failed to load Dealer Office leaser');
   }
 };

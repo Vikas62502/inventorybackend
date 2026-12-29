@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/authQuotation';
 import { downloadQuotationsExcel, getAccountManagementQuotations } from '../controllers/quotationController';
 import { getAccountsPiUploadQueue } from '../controllers/accountsPiUploadQueueController';
 import { canAccessSection, hasAdminPanelAccess } from '../utils/userAccess';
+import { getAccountsDealerOfficeLeaser } from '../controllers/dealerLeaserController';
 
 const router: Router = express.Router();
 
@@ -38,6 +39,7 @@ router.use(authorizeAccountManagementPayments);
 router.use(redisGetCache);
 
 router.get('/quotations', getAccountManagementQuotations);
+router.get('/dealer-office-leaser', getAccountsDealerOfficeLeaser);
 router.get('/payments/export', downloadQuotationsExcel);
 /** §DD — lean PI Upload tab queue (sent-to-installer ∪ sent-to-outside). */
 router.get('/pi-upload-queue', getAccountsPiUploadQueue);
