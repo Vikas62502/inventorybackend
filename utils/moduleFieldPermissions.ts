@@ -472,6 +472,41 @@ export const quotationRecordPermissionContext = (quotation: {
   recordUserId: String(quotation.dealerId || '').trim() || undefined
 });
 
+/**
+ * Admin Quotations grant. Admins always pass. A Quotations login needs the
+ * admin_quotations section, and write also needs that module set to write.
+ * When a quotation is given, the record must also match the user's scope.
+ */
+export const hasAdminQuotationsAccess = async (
+  req: Request,
+  level: 'read' | 'write',
+  quotation?: { dealerId?: string | null; officeLocation?: string | null; office_location?: string | null }
+): Promise<boolean> => {
+  if (isViewerAdmin(req)) return true;
+  const accessUser = {
+    role: req.user?.role ?? req.dealer?.role,
+    access: (req.user as any)?.access ?? (req.dealer as any)?.access,
+    username: req.user?.username ?? req.dealer?.username
+  };
+  if (!canAccessSection(accessUser, 'admin_quotations') && !canAccessSection(accessUser, 'admin')) {
+    return false;
+  }
+  const permCtx = await buildWorkflowPermissionContext(req);
+  const rule = getModulePermissionRule(permCtx.moduleFieldPermissions, 'admin_quotations');
+  if (rule.level === 'none') return false;
+  if (level === 'write' && rule.level !== 'write') return false;
+  if (!quotation) return true;
+  const ctx: ModulePermissionContext = {
+    userId: permCtx.userId,
+    username: permCtx.username,
+    officeLocation: permCtx.officeLocation,
+    viewerIsAdmin: false,
+    ...quotationRecordPermissionContext(quotation)
+  };
+  if (level === 'write') return canWriteWorkflowModule(permCtx.moduleFieldPermissions, 'admin_quotations', ctx);
+  return canViewWorkflowRecord(permCtx.moduleFieldPermissions, 'admin_quotations', ctx);
+};
+
 const isViewerAdmin = (req: Request): boolean => {
   if (req.dealer?.role === 'admin') return true;
   if (hasAdminPanelAccess(req)) return true;

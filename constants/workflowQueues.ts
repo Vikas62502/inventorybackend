@@ -1,10 +1,29 @@
 import { Op, WhereOptions } from 'sequelize';
 
-/** Rows visible in installer / admin installation queues after Payment Management release. */
+export const INSTALLATION_HOLD_MS = 24 * 60 * 60 * 1000;
+
+export const isInstallationHoldActive = (quotation: {
+  installationHoldAt?: Date | string | null;
+  installation_hold_at?: Date | string | null;
+  installationReadyForInstaller?: boolean | null;
+  installationReleasedAt?: Date | string | null;
+}): boolean => {
+  if (quotation.installationReadyForInstaller || quotation.installationReleasedAt) return false;
+  const raw = quotation.installationHoldAt ?? quotation.installation_hold_at;
+  if (!raw) return false;
+  const holdAt = new Date(raw).getTime();
+  return Number.isFinite(holdAt) && Date.now() - holdAt < INSTALLATION_HOLD_MS;
+};
+
+/**
+ * Rows visible in installer / admin installation queues after Payment Management release.
+ * A file retrieved from Installation stays on its current step for one day (hold).
+ */
 export const buildReleasedToInstallerWhere = (): WhereOptions => ({
   [Op.or]: [
     { installationReadyForInstaller: true },
-    { installationReleasedAt: { [Op.ne]: null } }
+    { installationReleasedAt: { [Op.ne]: null } },
+    { installationHoldAt: { [Op.gt]: new Date(Date.now() - INSTALLATION_HOLD_MS) } }
   ]
 });
 

@@ -70,7 +70,9 @@ export const buildRetrieveFromInstallationPatch = (
 
   const patch: Record<string, unknown> = {
     installationReadyForInstaller: false,
-    installationReleasedAt: null
+    installationReleasedAt: null,
+    // Keep the installation and metering step. The hold lasts one day.
+    installationHoldAt: new Date()
   };
 
   // Queues gate on release flags (getInstallerQueue requires ready/released).

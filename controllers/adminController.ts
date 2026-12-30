@@ -14,6 +14,7 @@ import {
   buildWorkflowPermissionContext,
   canAccessFullAdminQuotationList,
   enforceWorkflowFieldWriteOrRespond,
+  hasAdminQuotationsAccess,
   hasAnyWorkflowModuleAccess,
   resolveWorkflowListScopeFilter,
   resolveWorkflowModuleFromOperationalView,
@@ -53,7 +54,9 @@ import {
 } from '../utils/stepOtpVerifications';
 import { emitRealtime, realtimeEvents } from '../utils/realtime';
 import { parseCityFilter, cityInFilterWhere } from '../utils/serviceCities';
+import { expireInstallationHolds } from '../utils/installationHoldCron';
 import {
+  isInstallationHoldActive,
   buildReleasedToInstallerWhere,
   INSTALLER_RELEASE_STATUSES,
   INSTALLER_APPROVED_QUEUE_STATUSES,
@@ -393,6 +396,7 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
       listScope.kind === 'office' ||
       listScope.kind === 'self';
 
+    await expireInstallationHolds();
     const page = parseInt(req.query.page as string) || 1;
     const limitParam = req.query.limit as string | undefined;
     const wantsReleasedInstallerList = isReleasedToInstallerListQuery(req.query as Record<string, unknown>);
@@ -1041,10 +1045,17 @@ export const getAllQuotations = async (req: Request, res: Response): Promise<voi
 // Update quotation status (admin) — see BACKEND_ADMIN_QUOTATION_STATUS.ts
 export const updateQuotationStatus = async (req: Request, res: Response): Promise<void> => {
   try {
-    if (!req.dealer || req.dealer.role !== 'admin') {
+    if (!req.dealer && !req.user) {
       res.status(401).json({
         success: false,
-        error: { code: 'AUTH_003', message: 'Admin required' }
+        error: { code: 'AUTH_003', message: 'Authentication required' }
+      });
+      return;
+    }
+    if (!(await hasAdminQuotationsAccess(req, 'write'))) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'AUTH_004', message: 'Insufficient permissions' }
       });
       return;
     }
@@ -1102,6 +1113,13 @@ export const updateQuotationStatus = async (req: Request, res: Response): Promis
       res.status(404).json({
         success: false,
         error: { code: 'RES_001', message: 'Quotation not found' }
+      });
+      return;
+    }
+    if (!(await hasAdminQuotationsAccess(req, 'write', quotation))) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'AUTH_004', message: 'Insufficient permissions' }
       });
       return;
     }
@@ -1317,7 +1335,7 @@ export const updateQuotationStatus = async (req: Request, res: Response): Promis
 
     logInfo('Quotation status updated by admin', {
       quotationId: quotation.id,
-      adminId: req.dealer.id,
+      adminId: req.dealer?.id || req.user?.id,
       status: quotation.status,
       paymentMode: quotation.paymentMode,
       bankName: quotation.bankName ?? null,
@@ -1409,6 +1427,17 @@ export const updateQuotationInstallationStatus = async (req: Request, res: Respo
       if (!(await enforceWorkflowFieldWriteOrRespond(req, res, workflowModule, quotation))) {
         return;
       }
+    }
+
+    if (isInstallationHoldActive(quotation as any)) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'WF_HOLD_001',
+          message: 'This file is on hold. Send it to Installation again to continue from the same step.'
+        }
+      });
+      return;
     }
 
     // §17 SPA fallback: installation-status body with only bank-process fields → bank-process handler
@@ -2132,8 +2161,9 @@ export const updateQuotationFileLogin = async (req: Request, res: Response): Pro
       return;
     }
 
-    // Admin panel / inventory admin may update any row; dealers only their own.
-    const isAdmin = hasAdminQuotationAccess(req) || req.dealer.role === 'admin';
+    // Admin, or a Quotations login with write access, may update any in-scope row.
+    // A dealer without that grant may update only their own file.
+    const isAdmin = await hasAdminQuotationsAccess(req, 'write', quotation);
     const isOwner = String(quotation.dealerId) === String(req.dealer.id);
     if (!isAdmin && !isOwner) {
       res.status(403).json({
@@ -2356,7 +2386,7 @@ export const updateQuotationFileLogin = async (req: Request, res: Response): Pro
 
 export const getAdminQuotationById = async (req: Request, res: Response): Promise<void> => {
   try {
-    if (!req.dealer || req.dealer.role !== 'admin') {
+    if (!(await hasAdminQuotationsAccess(req, 'read'))) {
       res.status(403).json({
         success: false,
         error: { code: 'AUTH_004', message: 'Insufficient permissions' }

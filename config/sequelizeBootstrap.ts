@@ -105,6 +105,10 @@ const ensureInstallationReleaseColumns = async (): Promise<void> => {
       'installationReleasedAt',
       'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationReleasedAt" TIMESTAMPTZ NULL;'
     );
+    await addQuotationColumnIfMissing(
+      'installationHoldAt',
+      'ALTER TABLE quotations ADD COLUMN IF NOT EXISTS "installationHoldAt" TIMESTAMPTZ NULL;'
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Could not ensure quotations installation release columns', { message });

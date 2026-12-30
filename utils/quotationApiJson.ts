@@ -575,6 +575,9 @@ export function quotationAdminMetadataFields(q: Record<string, unknown>) {
   const installationReleasedAt = toIsoStringOrNull(
     q.installationReleasedAt ?? q.installation_released_at
   );
+  const installationHoldAt = toIsoStringOrNull(
+    q.installationHoldAt ?? q.installation_hold_at
+  );
   const installationScheduledAt = toDateOnlyStringOrNull(
     q.installationScheduledAt ?? q.installation_scheduled_at
   );
@@ -615,6 +618,8 @@ export function quotationAdminMetadataFields(q: Record<string, unknown>) {
     installation_ready_for_installer: installationReadyForInstaller,
     installationReleasedAt,
     installation_released_at: installationReleasedAt,
+    installationHoldAt,
+    installation_hold_at: installationHoldAt,
     installationScheduledAt,
     installation_scheduled_at: installationScheduledAt,
     installationTeamId,
@@ -635,6 +640,8 @@ export function serializeInstallationReleaseFields(q: Record<string, unknown>) {
     installation_ready_for_installer: meta.installation_ready_for_installer,
     installationReleasedAt: meta.installationReleasedAt,
     installation_released_at: meta.installation_released_at,
+    installationHoldAt: meta.installationHoldAt,
+    installation_hold_at: meta.installation_hold_at,
     installationStatus,
     installation_status: installationStatus,
     isReleasedToInstaller,

@@ -134,6 +134,7 @@ import {
 } from '../constants/workflowQueues';
 import { extractS3KeyOrStoredPath } from '../utils/s3Service';
 import { isOpsAccountManagerView, canAccessSection, hasAdminPanelAccess } from '../utils/userAccess';
+import { hasAdminQuotationsAccess } from '../utils/moduleFieldPermissions';
 import { isInstallationTeamJwtRole } from '../utils/installationTeamRole';
 import {
   buildWorkflowPermissionContext,
@@ -5149,10 +5150,15 @@ export const updateQuotationInstallationRelease = async (req: Request, res: Resp
         actorId: req.user?.id || req.dealer?.id || null
       });
 
+      const currentInstall = String(quotation.installationStatus || '').trim();
       await quotation.update({
         installationReadyForInstaller,
         installationReleasedAt: releaseTimestamp,
-        installationStatus: installationReadyForInstaller ? 'pending_installer' : quotation.installationStatus,
+        installationHoldAt: null,
+        // Sending again keeps the step the file was on. Only a fresh file starts at pending.
+        installationStatus: (installationReadyForInstaller
+          ? currentInstall || 'pending_installer'
+          : quotation.installationStatus) as typeof quotation.installationStatus,
         statusHistory: existingHistory
       });
     }
@@ -6615,6 +6621,25 @@ const getFileExtFromDocumentValue = (value: string | null | undefined, fallback 
   return ext || fallback;
 };
 
+/** Ops and Quotations grants can open another dealer's files. A plain dealer stays on their own. */
+const quotationDocumentViewerSeesAll = (req: Request): boolean => {
+  if (hasAdminPanelAccess(req) || req.dealer?.role === 'admin') return true;
+  const user = {
+    role: req.user?.role ?? req.dealer?.role,
+    access: (req.user as any)?.access ?? (req.dealer as any)?.access,
+    username: req.user?.username ?? req.dealer?.username
+  };
+  return (
+    canAccessSection(user, 'admin_quotations') ||
+    canAccessSection(user, 'installation') ||
+    canAccessSection(user, 'metering') ||
+    canAccessSection(user, 'final_confirmation') ||
+    canAccessSection(user, 'accounts') ||
+    canAccessSection(user, 'banking') ||
+    canAccessSection(user, 'pi_upload')
+  );
+};
+
 const fetchS3ObjectBuffer = async (key: string): Promise<Buffer | null> => {
   const bucket = process.env.AWS_BUCKET_NAME;
   if (!bucket) return null;
@@ -6679,7 +6704,7 @@ export const getQuotationDocumentViewUrl = async (req: Request, res: Response): 
     }
 
     const where: Record<string, unknown> = { id: quotationId };
-    if (req.dealer && req.dealer.role !== 'admin') {
+    if (req.dealer && req.dealer.role !== 'admin' && !quotationDocumentViewerSeesAll(req)) {
       where.dealerId = req.dealer.id;
     }
     if (req.user) {
@@ -6688,7 +6713,7 @@ export const getQuotationDocumentViewUrl = async (req: Request, res: Response): 
         req.user.role === 'super-admin' ||
         req.user.role === 'super-admin-manager';
       const isInventoryAgent = req.user.role === 'agent' || req.user.role === 'account';
-      if (!isInventoryAdmin && isInventoryAgent) {
+      if (!isInventoryAdmin && isInventoryAgent && !quotationDocumentViewerSeesAll(req)) {
         const mappedDealerId = await resolveDealerIdForInventoryUser(req.user.id, req.user.username);
         if (!mappedDealerId) {
           res.status(403).json({
@@ -6785,7 +6810,7 @@ export const downloadQuotationDocumentsZip = async (req: Request, res: Response)
 
     const { quotationId } = req.params;
     const where: any = { id: quotationId };
-    if (req.dealer && req.dealer.role !== 'admin') {
+    if (req.dealer && req.dealer.role !== 'admin' && !quotationDocumentViewerSeesAll(req)) {
       where.dealerId = req.dealer.id;
     }
     if (req.user && (req.user.role === 'account-management' || req.user.role === 'hr')) {
@@ -6796,7 +6821,8 @@ export const downloadQuotationDocumentsZip = async (req: Request, res: Response)
       where,
       include: [
         { model: Customer, as: 'customer', required: false },
-        { model: QuotationDocument, as: 'documents', required: false }
+        { model: QuotationDocument, as: 'documents', required: false },
+        { model: QuotationInstallationDoc, as: 'installationDocs', required: false }
       ]
     });
 
@@ -6804,6 +6830,25 @@ export const downloadQuotationDocumentsZip = async (req: Request, res: Response)
       res.status(404).json({
         success: false,
         error: { code: 'RES_001', message: 'Quotation not found' }
+      });
+      return;
+    }
+    const isOwner = Boolean(req.dealer && String(quotation.dealerId) === String(req.dealer.id));
+    const quotesGrant = await hasAdminQuotationsAccess(req, 'read', quotation);
+    const opsViewer =
+      quotationDocumentViewerSeesAll(req) &&
+      !canAccessSection(
+        {
+          role: req.user?.role ?? req.dealer?.role,
+          access: (req.user as any)?.access ?? (req.dealer as any)?.access,
+          username: req.user?.username ?? req.dealer?.username
+        },
+        'admin_quotations'
+      );
+    if (!hasAdminPanelAccess(req) && req.dealer?.role !== 'admin' && !isOwner && !quotesGrant && !opsViewer) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'AUTH_004', message: 'Insufficient permissions' }
       });
       return;
     }
@@ -6837,7 +6882,11 @@ export const downloadQuotationDocumentsZip = async (req: Request, res: Response)
       { source: 'compliantBankPassbookImage', outputBase: 'compliant-bank-passbook' },
       { source: 'geotagRoofPhoto', outputBase: 'geotag-roof' },
       { source: 'customerWithHousePhoto', outputBase: 'customer-with-house' },
-      { source: 'propertyDocumentPdf', outputBase: 'property-document', fallbackExt: '.pdf' }
+      { source: 'propertyDocumentPdf', outputBase: 'property-document', fallbackExt: '.pdf' },
+      { source: 'customerFinalBillFile', outputBase: 'customer-final-bill', fallbackExt: '.pdf' },
+      { source: 'panelWarrantyFile', outputBase: 'panel-warranty', fallbackExt: '.pdf' },
+      { source: 'inverterWarrantyFile', outputBase: 'inverter-warranty', fallbackExt: '.pdf' },
+      { source: 'workCompletionWarrantyFile', outputBase: 'work-completion-warranty', fallbackExt: '.pdf' }
     ];
 
     const archive = archiver('zip', { zlib: { level: 9 } });
@@ -6880,7 +6929,7 @@ export const downloadQuotationDocumentsZip = async (req: Request, res: Response)
         detailsLines.push(`- ${field.source}: MISSING`);
         continue;
       }
-      const key = extractS3KeyFromDocumentUrl(rawValue);
+      const key = extractS3KeyOrStoredPath(rawValue) || extractS3KeyFromDocumentUrl(rawValue);
       if (!key) {
         detailsLines.push(`- ${field.source}: SKIPPED (non-S3 value)`);
         continue;
@@ -6894,6 +6943,42 @@ export const downloadQuotationDocumentsZip = async (req: Request, res: Response)
       const outputName = `${field.outputBase}${ext}`;
       archive.append(fileBuffer, { name: outputName });
       detailsLines.push(`- ${field.source}: INCLUDED as ${outputName}`);
+    }
+
+    const meterRef = String((quotation as any).meterDocumentImageUrl || '').trim();
+    if (meterRef) {
+      const key = extractS3KeyOrStoredPath(meterRef) || extractS3KeyFromDocumentUrl(meterRef);
+      const fileBuffer = key ? await fetchS3ObjectBuffer(key) : null;
+      if (fileBuffer) {
+        const outputName = `meter-document${getFileExtFromDocumentValue(meterRef, '.bin')}`;
+        archive.append(fileBuffer, { name: outputName });
+        detailsLines.push(`- meterDocument: INCLUDED as ${outputName}`);
+      } else {
+        detailsLines.push('- meterDocument: MISSING/UNREADABLE');
+      }
+    }
+
+    const installationDocs = Array.isArray((quotation as any).installationDocs)
+      ? (quotation as any).installationDocs
+      : [];
+    const usedNames = new Set<string>();
+    for (let i = 0; i < installationDocs.length; i++) {
+      const row = installationDocs[i];
+      const rawValue = String(row?.fileUrl || row?.file_url || '').trim();
+      const docType = String(row?.docType || row?.doc_type || 'installation').trim() || 'installation';
+      if (!rawValue) continue;
+      const key = extractS3KeyOrStoredPath(rawValue) || extractS3KeyFromDocumentUrl(rawValue);
+      const fileBuffer = key ? await fetchS3ObjectBuffer(key) : null;
+      if (!fileBuffer) {
+        detailsLines.push(`- ${docType}: MISSING/UNREADABLE`);
+        continue;
+      }
+      const ext = getFileExtFromDocumentValue(rawValue, '.bin');
+      let outputName = `${docType}-${i + 1}${ext}`;
+      while (usedNames.has(outputName)) outputName = `${docType}-${i + 1}-${usedNames.size}${ext}`;
+      usedNames.add(outputName);
+      archive.append(fileBuffer, { name: `installation/${outputName}` });
+      detailsLines.push(`- ${docType}: INCLUDED as installation/${outputName}`);
     }
 
     archive.append(detailsLines.join('\n'), { name: 'document-details.txt' });

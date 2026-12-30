@@ -12,6 +12,7 @@ import sequelize from './config/database';
 import { attachRealtimeServer, closeRealtimeServer, emitLiveUiMutation } from './utils/realtime';
 import { startMetaLeadAutoSyncCron } from './utils/metaLeadAutoSyncCron';
 import { startDealerDueStatementCron } from './utils/dealerDueStatementCron';
+import { startInstallationHoldCron } from './utils/installationHoldCron';
 import dealerDueStatementRoutes from './routes/dealerDueStatementRoutes';
 import { createGracefulShutdown } from './utils/gracefulShutdown';
 import {
@@ -949,6 +950,7 @@ void sequelizeBootstrap.then(() => {
     // Deepcall: pull employees / groups / roles / call logs and add new calls to calling data
     startDeepcallSyncScheduler();
     startDealerDueStatementCron();
+    startInstallationHoldCron();
     // Pay Chrome launch and the Gmail TLS handshake now, not on the first approval email.
     void warmProposalPdfBrowser();
     void warmApprovalMailer();

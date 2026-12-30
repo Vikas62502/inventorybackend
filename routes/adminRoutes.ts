@@ -189,6 +189,22 @@ router.use(redisGetCache);
 router.get('/quotations', getAllQuotations);
 router.get('/quotations/:quotationId', getAdminQuotationById);
 
+/** Quotations write grant can change status and file login without full Admin access. */
+const authorizeAdminQuotationsWrite = requireAnyAccess(['admin', 'admin_quotations']);
+router.patch(
+  '/quotations/:quotationId/status',
+  authorizeAdminQuotationsWrite,
+  validate(updateStatusSchema),
+  updateQuotationStatus
+);
+router.patch(
+  '/quotations/:quotationId/file-login',
+  authorizeAdminQuotationsWrite,
+  validate(fileLoginSchema),
+  updateQuotationFileLogin
+);
+router.get('/divisions', requireAnyAccess(['admin', 'admin_quotations']), getDivisions);
+
 /**
  * §17 Metering dual-track — WCC flag + bank process.
  * Accessible to admin / metering / installer (Installer → Metering tab).
@@ -443,7 +459,6 @@ router.get('/product-needed', getAdminProductNeeded);
  *     security:
  *       - bearerAuth: []
  */
-router.patch('/quotations/:quotationId/status', validate(updateStatusSchema), updateQuotationStatus);
 
 /**
  * Installer completion multipart (same as POST /api/installer/quotations/:id/documents).
@@ -561,7 +576,6 @@ router.patch(
 );
 router.patch('/quotations/:quotationId/installation-scheduled-at', validate(updateInstallationScheduledAtSchema), updateQuotationInstallationScheduledAt);
 router.patch('/quotations/:quotationId/installation-schedule', validate(updateInstallationScheduledAtSchema), updateQuotationInstallationScheduledAt);
-router.patch('/quotations/:quotationId/file-login', validate(fileLoginSchema), updateQuotationFileLogin);
 router.patch(
   '/quotations/:quotationId/installation-team',
   validate(patchQuotationInstallationTeamSchema),
@@ -897,7 +911,6 @@ router.post('/dealer-due-statements/preview', previewDealerDueStatements);
  */
 router.post('/dealer-due-statements/dispatch', dispatchDealerDueStatements);
 
-router.get('/divisions', getDivisions);
 router.post('/divisions', createDivision);
 
 export default router;

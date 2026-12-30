@@ -10,8 +10,10 @@ import { logError, logInfo } from '../utils/loggerHelper';
 import {
   buildReleasedToInstallerWhere,
   INSTALLER_RELEASE_STATUSES,
+  isInstallationHoldActive,
   resolveInstallerQueueStatuses
 } from '../constants/workflowQueues';
+import { expireInstallationHolds } from '../utils/installationHoldCron';
 import { toDateOnlyStringOrNull, quotationPaymentApiFields } from '../utils/quotationApiJson';
 import { collectApiFields, dueDateApiFields } from '../utils/quotationPaymentPhases';
 import { listQueryFromReq, stripHeavyListFields } from '../utils/listQueryFlags';
@@ -230,6 +232,7 @@ const getWorkflowQueue = async (
   extraWhere: Record<string, unknown> = {}
 ) => {
   try {
+    await expireInstallationHolds();
     const page = parseInt(req.query.page as string) || 1;
     // Metering queue needs a higher default so Meter Process tabs/counts survive refresh.
     const defaultLimit = extraWhere.meteringQueue === true ? 1000 : 20;
@@ -548,6 +551,8 @@ const getWorkflowQueue = async (
             installation_ready_for_installer: Boolean(q.installationReadyForInstaller),
             installationReleasedAt: q.installationReleasedAt || null,
             installation_released_at: q.installationReleasedAt || null,
+            installationHoldAt: q.installationHoldAt || null,
+            installation_hold_at: q.installationHoldAt || null,
             installationScheduledAt: toDateOnlyStringOrNull(q.installationScheduledAt ?? (q as any).installation_scheduled_at),
             installation_scheduled_at: toDateOnlyStringOrNull(q.installationScheduledAt ?? (q as any).installation_scheduled_at),
             installationTeamId: q.installationTeamId ?? null,
@@ -722,6 +727,8 @@ const getWorkflowQueue = async (
               installation_ready_for_installer: Boolean(q.installationReadyForInstaller),
               installationReleasedAt: q.installationReleasedAt || null,
               installation_released_at: q.installationReleasedAt || null,
+              installationHoldAt: q.installationHoldAt || null,
+              installation_hold_at: q.installationHoldAt || null,
               installationScheduledAt: toDateOnlyStringOrNull(q.installationScheduledAt ?? (q as any).installation_scheduled_at),
               installation_scheduled_at: toDateOnlyStringOrNull(q.installationScheduledAt ?? (q as any).installation_scheduled_at)
             }
@@ -860,6 +867,17 @@ export const meteringStatusUpdate = async (req: Request, res: Response): Promise
     }
 
     if (!(await enforceWorkflowFieldWriteOrRespond(req, res, 'metering', quotation))) {
+      return;
+    }
+
+    if (isInstallationHoldActive(quotation as any)) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'WF_HOLD_001',
+          message: 'This file is on hold. Send it to Installation again to continue from the same step.'
+        }
+      });
       return;
     }
 

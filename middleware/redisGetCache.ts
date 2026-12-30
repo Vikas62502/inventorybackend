@@ -17,7 +17,7 @@ export async function redisGetCache(req: Request, res: Response, next: NextFunct
     return;
   }
   const path = req.originalUrl || req.url || '';
-  if (SKIP_PATH.test(path) || !hasListCacheActor(req)) {
+  if (SKIP_PATH.test(path) || path.startsWith('/api/location') || !hasListCacheActor(req)) {
     next();
     return;
   }
