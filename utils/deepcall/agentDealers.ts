@@ -2,6 +2,7 @@ import { QueryTypes } from 'sequelize';
 import sequelize from '../../config/database';
 import Dealer from '../../models/Dealer';
 import { callDeepcall } from './v2Client';
+import { DEEPCALL_EXCLUDED_DEALER_MOBILES, isExcludedDeepcallMobile } from './dealerMobiles';
 import { listDeepcallEmployees, type DeepcallEmployee } from './employeeClient';
 import { logWarn } from '../loggerHelper';
 
@@ -94,10 +95,15 @@ export async function autoAssignDeepcallAgents(agents: DeepcallEmployee[]): Prom
     loadAgentDealerMap()
   ]);
 
+  const excludedMobiles = new Set<string>(DEEPCALL_EXCLUDED_DEALER_MOBILES);
+  const excludedDealerIds = new Set(
+    dealers.filter((dealer) => excludedMobiles.has(lastTen(dealer.mobile))).map((dealer) => dealer.id)
+  );
   const byPhone = new Map<string, string>();
   const byName = new Map<string, string[]>();
   for (const dealer of dealers) {
     const phone = lastTen(dealer.mobile);
+    if (excludedDealerIds.has(dealer.id)) continue;
     if (phone.length === 10 && !byPhone.has(phone)) byPhone.set(phone, dealer.id);
     const name = firstNameKey(dealer.firstName);
     if (!name) continue;
@@ -112,9 +118,10 @@ export async function autoAssignDeepcallAgents(agents: DeepcallEmployee[]): Prom
     const current = existing.get(agentId);
     if (current?.assignedBy === 'manual') continue;
     const phone = lastTen(agent.phone || agent.dest_value);
+    if (isExcludedDeepcallMobile(phone)) continue;
     const nameMatches = byName.get(firstNameKey(agent.name)) || [];
     const dealerId = (phone.length === 10 ? byPhone.get(phone) : undefined) || (nameMatches.length === 1 ? nameMatches[0] : null);
-    if (!dealerId) continue;
+    if (!dealerId || excludedDealerIds.has(dealerId)) continue;
     if (current?.dealerId === dealerId && current.assignedBy === 'auto') continue;
     await saveAssignment(agentId, dealerId, 'auto');
   }
@@ -123,9 +130,12 @@ export async function autoAssignDeepcallAgents(agents: DeepcallEmployee[]): Prom
 export async function assignDeepcallAgentDealer(agentId: number, dealerId: string | null): Promise<void> {
   await ensureDeepcallAgentDealerTable();
   if (dealerId) {
-    const dealer = await Dealer.findByPk(dealerId, { attributes: ['id', 'role'] });
+    const dealer = await Dealer.findByPk(dealerId, { attributes: ['id', 'role', 'mobile'] });
     if (!dealer || dealer.role !== 'dealer') {
       throw new Error('Dealer not found');
+    }
+    if (isExcludedDeepcallMobile(dealer.mobile)) {
+      throw new Error('Dealer is not available for DeepCall');
     }
   }
   await saveAssignment(agentId, dealerId, 'manual');

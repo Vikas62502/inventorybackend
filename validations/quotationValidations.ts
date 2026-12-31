@@ -644,7 +644,10 @@ export const updatePaymentDetailsSchema = z
       siteCost: data.siteCost,
       site_cost: data.site_cost,
       costOfSite: data.costOfSite,
-      cost_of_site: data.cost_of_site
+      cost_of_site: data.cost_of_site,
+      // Keep bank fees on the validated body. Dropping them skipped quotations.bank_fees.
+      bankFees: data.bankFees,
+      bank_fees: data.bank_fees
     };
   })
   .superRefine((data, ctx) => {

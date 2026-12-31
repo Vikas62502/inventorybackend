@@ -29,6 +29,7 @@ export function parseCustomCallingLeadSource(raw: unknown): CustomCallingLeadSou
     s = 'social_media';
   }
   if (s === 'deep_call') s = 'deepcall';
+  if (s === 'personal_reference') s = 'reference';
   return ALLOWED.has(s) ? (s as CustomCallingLeadSource) : null;
 }
 

@@ -6,7 +6,9 @@ import DealerLeadAssignment from '../../models/DealerLeadAssignment';
 import User from '../../models/User';
 import { logWarn } from '../loggerHelper';
 import { emitCallingUploadsUpdated } from '../realtime';
+import Dealer from '../../models/Dealer';
 import { autoAssignDeepcallAgents, loadAgentDealerMap, loadDeepcallAgents } from './agentDealers';
+import { isAllowedDeepcallDealerMobile } from './dealerMobiles';
 import { resolveDeepcallReportAgent } from './reportAgent';
 
 const DEEPCALL_BATCH_ID = 'deepcall-calling';
@@ -93,6 +95,8 @@ export async function importDeepcallReportIntoCalling(report: {
 
   const dealerId = (await loadAgentDealerMap()).get(agentId)?.dealerId || null;
   if (!dealerId) return 'skipped';
+  const dealer = await Dealer.findByPk(dealerId, { attributes: ['id', 'mobile'] });
+  if (!dealer || !isAllowedDeepcallDealerMobile(dealer.mobile)) return 'skipped';
 
   const assignedBy = await systemAssignedBy();
   await ensureDeepcallBatch(assignedBy, dealerId);
@@ -124,7 +128,13 @@ export async function importDeepcallReportIntoCalling(report: {
   const owner = String(current?.dealerId || '');
   const open = Boolean(current && OPEN_STATUSES.has(status));
 
-  if (open && owner && owner !== POOL_DEALER_ID && owner !== dealerId) return 'skipped';
+  if (open && owner && owner !== POOL_DEALER_ID && owner !== dealerId) {
+    const ownerDealer = await Dealer.findByPk(owner, { attributes: ['id', 'mobile'] });
+    const fromCallReport = Boolean(report.callId) || String(lead.externalId || '').startsWith('deepcall:');
+    if (!fromCallReport || isAllowedDeepcallDealerMobile(ownerDealer?.mobile)) return 'skipped';
+    await current!.update({ dealerId });
+    return 'assigned';
+  }
 
   if (!lead.leadSource && (!current || owner === dealerId || owner === POOL_DEALER_ID || !owner)) {
     await lead.update({ leadSource: 'deepcall' });

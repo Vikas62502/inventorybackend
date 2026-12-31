@@ -19,6 +19,7 @@ import {
   type DeepcallEmployee,
   type DeepcallEmployeeListParams
 } from '../utils/deepcall/employeeClient';
+import { DEEPCALL_VISIBLE_REPORT_RAW_SQL, DEEPCALL_VISIBLE_REPORT_SQL } from '../utils/deepcall/dealerMobiles';
 
 export const sendError = (res: Response, status: number, code: string, message: string, extra?: object): void => {
   res.status(status).json({ success: false, error: { code, message, ...(extra ?? {}) } });
@@ -271,6 +272,7 @@ const buildReportWhere = (
       )`)
     );
   }
+  and.push(sequelize.literal(DEEPCALL_VISIBLE_REPORT_SQL));
   const number = str(q.cNumber) ?? str(q.search);
   if (number) {
     const digits = number.replace(/[^\d]/g, '');
@@ -510,6 +512,7 @@ export const reportsSummary = async (req: Request, res: Response): Promise<void>
     conds.push('c_type = :cType');
     repl.cType = cType;
   }
+  conds.push(DEEPCALL_VISIBLE_REPORT_RAW_SQL);
   const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
   try {

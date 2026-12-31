@@ -1,4 +1,6 @@
 import type { Request, Response } from 'express';
+import { QueryTypes } from 'sequelize';
+import sequelize from '../config/database';
 import Dealer from '../models/Dealer';
 import { getDeepcallConfig } from '../config/deepcall';
 import { handleDeepcallError, sendError } from './deepcallController';
@@ -11,6 +13,7 @@ import {
   loadDeepcallAgents,
   readAgentCallStats
 } from '../utils/deepcall/agentDealers';
+import { DEEPCALL_VISIBLE_REPORT_RAW_SQL, isExcludedDeepcallMobile } from '../utils/deepcall/dealerMobiles';
 
 const ymd = (value: unknown): string | undefined => {
   const text = String(value ?? '').trim();
@@ -60,6 +63,25 @@ export const getDeepcallAccount = async (req: Request, res: Response): Promise<v
     } catch (error) {
       if (!stats) throw error;
     }
+    const hiddenConds = [`NOT ${DEEPCALL_VISIBLE_REPORT_RAW_SQL}`];
+    const hiddenRepl: Record<string, unknown> = {};
+    if (from) {
+      hiddenConds.push('received_at >= :from');
+      hiddenRepl.from = new Date(`${from}T00:00:00.000Z`);
+    }
+    if (to) {
+      hiddenConds.push('received_at <= :to');
+      hiddenRepl.to = new Date(`${to}T23:59:59.999Z`);
+    }
+    const hidden = (await sequelize.query<{ total_calls: string; connected_calls: string }>(
+      `SELECT COUNT(*)::text AS total_calls,
+              COUNT(*) FILTER (WHERE COALESCE(talk_duration, 0) > 0)::text AS connected_calls
+         FROM deepcall_call_reports
+        WHERE ${hiddenConds.join(' AND ')}`,
+      { replacements: hiddenRepl, type: QueryTypes.SELECT }
+    ))[0];
+    totalCalls = Math.max(0, totalCalls - (Number(hidden?.total_calls) || 0));
+    const connectedCalls = Math.max(0, (stats?.connectedCalls ?? 0) - (Number(hidden?.connected_calls) || 0));
     const dealerById = new Map(dealers.map((dealer) => [dealer.id, dealer]));
 
     const cfg = getDeepcallConfig();
@@ -69,9 +91,14 @@ export const getDeepcallAccount = async (req: Request, res: Response): Promise<v
         loggedIn: true,
         userId: cfg.userId,
         totalCalls,
-        connectedCalls: stats?.connectedCalls ?? 0,
+        connectedCalls,
         countsReady: true,
         agents: agents
+          .filter((agent) => {
+            const assignment = assignments.get(Number(agent.unique_id));
+            const dealer = assignment?.dealerId ? dealerById.get(assignment.dealerId) : undefined;
+            return !isExcludedDeepcallMobile(dealer?.mobile) && !isExcludedDeepcallMobile(agent.phone || agent.dest_value);
+          })
           .map((agent) => {
             const agentId = Number(agent.unique_id);
             const assignment = assignments.get(agentId);
@@ -80,7 +107,7 @@ export const getDeepcallAccount = async (req: Request, res: Response): Promise<v
               agentId,
               name: agent.name || null,
               email: agent.email || null,
-              phone: agent.phone || null,
+              phone: agent.phone || agent.dest_value || null,
               status: Number(agent.status) === 1 ? 'active' : 'inactive',
               dealerId: assignment?.dealerId || null,
               dealerName: dealerName(dealer),
@@ -114,6 +141,10 @@ export const assignDeepcallAgent = async (req: Request, res: Response): Promise<
   } catch (error) {
     if (error instanceof Error && error.message === 'Dealer not found') {
       sendError(res, 404, 'NOT_FOUND', 'Dealer not found');
+      return;
+    }
+    if (error instanceof Error && error.message === 'Dealer is not available for DeepCall') {
+      sendError(res, 400, 'VAL_001', 'Dealer is not available for DeepCall');
       return;
     }
     handleDeepcallError(res, error, 'agent dealer assignment');

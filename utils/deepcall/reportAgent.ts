@@ -3,8 +3,9 @@ import { loadAgentDealerMap } from './agentDealers';
 
 const lastTen = (value: unknown): string => String(value ?? '').replace(/\D/g, '').slice(-10);
 
-/** Dealer mobiles that receive DeepCall data for Harshita, Sanju, and Himani. */
-export const DEEPCALL_DEALER_MOBILES = ['9251005606', '7014814733', '9672120012'] as const;
+import { DEEPCALL_DEALER_MOBILES } from './dealerMobiles';
+
+export { DEEPCALL_DEALER_MOBILES };
 
 type AgentLookup = {
   mobileToAgent: Map<string, number>;

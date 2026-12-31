@@ -4558,19 +4558,25 @@ export const updateQuotationPaymentDetails = async (req: Request, res: Response)
             ? Number(remainingAmountFromBody)
             : undefined;
 
+      // Bank fees reduce remaining. The Accounts client still sends the gross gap
+      // (fees not subtracted), so a fee save must keep the fee-adjusted remaining.
       const remainingStored =
-        paymentStatusFromBody === 'completed' || (bodyRemaining !== undefined && bodyRemaining <= 0.01)
-          ? 0
-          : bodyRemaining !== undefined
-            ? Math.max(0, bodyRemaining)
-            : reconciled.remaining;
+        bankFeesFields.bankFees !== undefined
+          ? reconciled.remaining
+          : paymentStatusFromBody === 'completed' || (bodyRemaining !== undefined && bodyRemaining <= 0.01)
+            ? 0
+            : bodyRemaining !== undefined
+              ? Math.max(0, bodyRemaining)
+              : reconciled.remaining;
 
       const resolvedPaymentStatus =
-        paymentStatusFromBody === 'completed' && remainingStored <= 0.01
-          ? 'completed'
-          : paymentStatusFromBody !== undefined
-            ? paymentStatusFromBody
-            : reconciled.paymentStatus;
+        bankFeesFields.bankFees !== undefined
+          ? reconciled.paymentStatus
+          : paymentStatusFromBody === 'completed' && remainingStored <= 0.01
+            ? 'completed'
+            : paymentStatusFromBody !== undefined
+              ? paymentStatusFromBody
+              : reconciled.paymentStatus;
 
       await quotation.update(
         omitInstallationFieldsFromPaymentPatch({
