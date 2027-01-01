@@ -4657,6 +4657,47 @@ export const getDealerScheduledQueue = async (req: Request, res: Response): Prom
   }
 };
 
+const callingActionMonthKey = (value: Date | string | null | undefined): string | null => {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit'
+  }).formatToParts(date);
+  const year = parts.find((part) => part.type === 'year')?.value;
+  const month = parts.find((part) => part.type === 'month')?.value;
+  return year && month ? `${year}-${month}` : null;
+};
+
+/** Full FY month totals for the dealer dashboard. The paged action list stops at 500 rows. */
+const buildCallingActionsMonthlySummary = async (req: Request) => {
+  const where = buildCallingActionsFilter(req);
+  const rows = (await CallingActionHistory.findAll({
+    where,
+    attributes: ['actionAt', 'createdAt', 'action', 'statusLabel', 'statusReason', 'callRemark', 'statusCategory'],
+    raw: true
+  })) as Array<{
+    actionAt?: Date | string | null;
+    createdAt?: Date | string | null;
+    action?: string | null;
+    statusLabel?: string | null;
+    statusReason?: string | null;
+    callRemark?: string | null;
+    statusCategory?: string | null;
+  }>;
+
+  const monthly: Record<string, { calls: number; connected: number }> = {};
+  for (const row of rows) {
+    const key = callingActionMonthKey(row.actionAt || row.createdAt);
+    if (!key) continue;
+    if (!monthly[key]) monthly[key] = { calls: 0, connected: 0 };
+    monthly[key].calls += 1;
+    if (classifyCallingConnection(row) === 'connected') monthly[key].connected += 1;
+  }
+  return monthly;
+};
+
 export const getDealerCallingActions = async (req: Request, res: Response): Promise<void> => {
   try {
     const dealerId = await resolveDealerIdForQueue(req);
@@ -4678,6 +4719,17 @@ export const getDealerCallingActions = async (req: Request, res: Response): Prom
       res.status(403).json({
         success: false,
         error: { code: 'AUTH_004', message: 'Cannot access another dealer calling actions' }
+      });
+      return;
+    }
+    const groupBy = String(req.query.groupBy ?? req.query.group_by ?? '').trim().toLowerCase();
+    if (groupBy === 'month') {
+      const monthly = await buildCallingActionsMonthlySummary(scopedReq);
+      applyNoCacheHeaders(res);
+      res.json({
+        success: true,
+        data: { monthly },
+        monthly
       });
       return;
     }
