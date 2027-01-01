@@ -5,6 +5,7 @@
  */
 
 export const CUSTOM_CALLING_LEAD_SOURCES = [
+  'normal',
   'social_media',
   'reference',
   'deepcall',
@@ -30,6 +31,7 @@ export function parseCustomCallingLeadSource(raw: unknown): CustomCallingLeadSou
   }
   if (s === 'deep_call') s = 'deepcall';
   if (s === 'personal_reference') s = 'reference';
+  if (s === 'normal_lead' || s === 'calling_data' || s === 'calling') s = 'normal';
   return ALLOWED.has(s) ? (s as CustomCallingLeadSource) : null;
 }
 

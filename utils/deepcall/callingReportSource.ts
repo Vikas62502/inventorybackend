@@ -36,7 +36,7 @@ export const callingActionSourceFilterSql = (
   if (source === 'deepcall') {
     return `(
       NOT ${socialSql}
-      AND ${LEAD_SOURCE_SQL} NOT IN ('reference', 'whatsapp_ads', 'social_media', 'social')
+      AND ${LEAD_SOURCE_SQL} NOT IN ('reference', 'whatsapp_ads', 'social_media', 'social', 'normal', 'normal_lead')
       AND (${LEAD_SOURCE_SQL} = 'deepcall' OR ${DEEPCALL_MOBILE_MATCH_SQL})
     )`;
   }

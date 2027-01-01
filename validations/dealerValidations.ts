@@ -145,6 +145,10 @@ export const adminUpdateDealerSchema = z.object({
   emailVerified: z.boolean().optional(),
   access: z.array(z.enum(ACCESS_KEYS)).min(1).optional(),
   permissions: z.array(z.enum(ACCESS_KEYS)).min(1).optional(),
+  representativeIds: z.array(z.string().min(1).max(50)).max(20).optional(),
+  representative_ids: z.array(z.string().min(1).max(50)).max(20).optional(),
+  seniorRepresentativeId: z.string().max(50).nullable().optional(),
+  senior_representative_id: z.string().max(50).nullable().optional(),
   ...workflowPermissionFieldsSchema
 }).passthrough().refine((data) => Object.keys(data).length > 0, {
   message: 'At least one field must be provided for update'

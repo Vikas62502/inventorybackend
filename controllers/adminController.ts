@@ -2862,6 +2862,17 @@ export const updateDealer = async (req: Request, res: Response): Promise<void> =
       });
       return;
     }
+    if (req.body.representativeIds !== undefined || req.body.representative_ids !== undefined || req.body.seniorRepresentativeId !== undefined || req.body.senior_representative_id !== undefined) {
+      const { normalizeRepresentativeIds, normalizeSeniorRepresentativeId } = await import('../utils/dealerRepresentatives');
+      const representativeIds = normalizeRepresentativeIds(
+        req.body.representativeIds ?? req.body.representative_ids ?? dealer.representativeIds
+      ).filter((id) => id !== dealerId);
+      updateData.representativeIds = representativeIds;
+      updateData.seniorRepresentativeId = normalizeSeniorRepresentativeId(
+        req.body.seniorRepresentativeId ?? req.body.senior_representative_id ?? dealer.seniorRepresentativeId,
+        representativeIds
+      );
+    }
     if (permPatch.officeLocation !== undefined) updateData.officeLocation = permPatch.officeLocation;
     if (permPatch.divisionAccess !== undefined) updateData.divisionAccess = permPatch.divisionAccess;
     if (permPatch.moduleFieldPermissions !== undefined) {

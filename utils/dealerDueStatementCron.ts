@@ -81,6 +81,10 @@ export async function runDealerDueStatementJob(statementDate = istYmd()): Promis
   for (const dealer of dealers) {
     try {
       const statement = await ensureDealerDueStatement(dealer.id, statementDate, true);
+      if (dealer.representativeMissing) {
+        await markDealerDueWhatsApp(statement.id, 'missing_representative');
+        continue;
+      }
       await sendOne(statement);
     } catch (error) {
       failed += 1;

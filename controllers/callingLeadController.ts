@@ -5173,7 +5173,7 @@ export const createDealerCustomCallingLead = async (req: Request, res: Response)
         error: {
           code: 'VAL_LEAD_SOURCE',
           message:
-            'leadSource is required and must be one of: social_media, reference, deepcall, whatsapp_ads'
+            'leadSource is required and must be one of: normal, social_media, reference, deepcall, whatsapp_ads'
         }
       });
       return;

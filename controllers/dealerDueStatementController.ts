@@ -215,7 +215,10 @@ export const previewDealerDueStatements = async (_req: Request, res: Response): 
         customerCount: snapshot.customerCount,
         remainingAmount: snapshot.remainingAmount,
         cashDue: snapshot.cashDue,
-        loanDue: snapshot.loanDue
+        loanDue: snapshot.loanDue,
+        inactive: dealer.isActive === false,
+        whatsappTo: dealer.whatsappName,
+        representativeMissing: dealer.representativeMissing
       });
     }
     res.json({
@@ -242,7 +245,9 @@ export const dispatchDealerDueStatements = async (req: Request, res: Response): 
     const sendWhatsApp = req.body?.sendWhatsApp === true;
     const resend = sendWhatsApp;
     const dealerId = String(req.body?.dealerId || '').trim();
-    const dealerIds = dealerId ? [dealerId] : (await listActiveDealersForStatements()).map((row) => row.id);
+    const statementDealers = await listActiveDealersForStatements();
+    const dealerIds = dealerId ? [dealerId] : statementDealers.map((row) => row.id);
+    const dealerById = new Map(statementDealers.map((row) => [row.id, row]));
     const results: Array<Record<string, unknown>> = [];
     let skippedZero = 0;
     for (const id of dealerIds) {
@@ -253,7 +258,9 @@ export const dispatchDealerDueStatements = async (req: Request, res: Response): 
           continue;
         }
         let whatsapp: string = 'not_requested';
-        if (sendWhatsApp) whatsapp = await sendStatementWhatsApp(statement, resend);
+        const listed = dealerById.get(id);
+        if (sendWhatsApp && listed?.representativeMissing) whatsapp = 'missing_representative';
+        else if (sendWhatsApp) whatsapp = await sendStatementWhatsApp(statement, resend);
         results.push({
           dealerId: statement.dealerId,
           dealerName: statement.dealerName,

@@ -27,6 +27,9 @@ interface DealerAttributes {
   officeLocation?: string | null;
   divisionAccess?: string | null;
   moduleFieldPermissions?: Record<string, unknown> | null;
+  /** Users who represent this dealer. Inactive-dealer dues go to the senior representative. */
+  representativeIds?: string[] | null;
+  seniorRepresentativeId?: string | null;
   isActive: boolean;
   emailVerified: boolean;
   createdAt?: Date;
@@ -35,7 +38,7 @@ interface DealerAttributes {
 
 interface DealerCreationAttributes extends Optional<
   DealerAttributes,
-  'id' | 'company' | 'governmentIdImage' | 'access' | 'isActive' | 'emailVerified' | 'createdAt' | 'updatedAt'
+  'id' | 'company' | 'governmentIdImage' | 'access' | 'representativeIds' | 'seniorRepresentativeId' | 'isActive' | 'emailVerified' | 'createdAt' | 'updatedAt'
 > {}
 
 class Dealer extends Model<DealerAttributes, DealerCreationAttributes> implements DealerAttributes {
@@ -63,6 +66,8 @@ class Dealer extends Model<DealerAttributes, DealerCreationAttributes> implement
   public officeLocation!: string | null;
   public divisionAccess!: string | null;
   public moduleFieldPermissions!: Record<string, unknown> | null;
+  public representativeIds!: string[] | null;
+  public seniorRepresentativeId!: string | null;
   public isActive!: boolean;
   public emailVerified!: boolean;
   public readonly createdAt!: Date;
@@ -172,6 +177,15 @@ Dealer.init(
       type: DataTypes.JSONB,
       allowNull: false,
       defaultValue: {}
+    },
+    representativeIds: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: []
+    },
+    seniorRepresentativeId: {
+      type: DataTypes.STRING(50),
+      allowNull: true
     },
     isActive: {
       type: DataTypes.BOOLEAN,

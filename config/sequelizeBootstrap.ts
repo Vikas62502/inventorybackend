@@ -613,6 +613,24 @@ const ensureInstallationTeamsSchema = async (): Promise<void> => {
 };
 
 /** Idempotent: Admin Users tab dashboard access JSONB. */
+const ensureDealerRepresentativeColumns = async (): Promise<void> => {
+  try {
+    await addColumnIfMissing(
+      'dealers',
+      'representativeIds',
+      'ALTER TABLE dealers ADD COLUMN IF NOT EXISTS "representativeIds" JSONB NOT NULL DEFAULT \'[]\'::jsonb;'
+    );
+    await addColumnIfMissing(
+      'dealers',
+      'seniorRepresentativeId',
+      'ALTER TABLE dealers ADD COLUMN IF NOT EXISTS "seniorRepresentativeId" VARCHAR(50) NULL;'
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Could not ensure dealer representative columns', { message });
+  }
+};
+
 const ensureUserAccessColumns = async (): Promise<void> => {
   try {
     await addColumnIfMissing(
@@ -1748,6 +1766,7 @@ export const sequelizeBootstrap = (async (): Promise<void> => {
     await ensureSystemKwColumn();
     await ensureInstallationTeamsSchema();
     await ensureUserAccessColumns();
+    await ensureDealerRepresentativeColumns();
     await ensureUnifiedUserProfileColumns();
     await ensureSubvendorTables();
     await ensureOfficeOutsideTables();

@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { Op } from 'sequelize';
 import sequelize from '../config/database';
 import { Customer, Dealer, Quotation, QuotationPaymentPhase } from '../models/index-quotation';
+import { dueStatementWhatsAppTarget } from './dealerRepresentatives';
 
 export type DealerDueCustomer = {
   quotationId: string;
@@ -417,6 +418,8 @@ export async function ensureDealerDueStatement(dealerId: string, statementDate: 
   if (existing && !refreshSnapshot) return existing;
 
   const snapshot = await buildDealerDueSnapshot(dealerId);
+  const recipient = await dueStatementWhatsAppTarget(dealer);
+  const dealerMobile = recipient.mobile;
   if (existing) {
     await sequelize.query(
       `UPDATE dealer_due_statements
@@ -429,12 +432,12 @@ export async function ensureDealerDueStatement(dealerId: string, statementDate: 
         replacements: {
           id: existing.id,
           dealerName,
-          dealerMobile: dealer.mobile || null,
+          dealerMobile,
           snapshot: JSON.stringify(snapshot)
         }
       }
     );
-    return { ...existing, dealerName, dealerMobile: dealer.mobile || null, snapshot };
+    return { ...existing, dealerName, dealerMobile, snapshot };
   }
 
   const id = crypto.randomUUID();
@@ -451,7 +454,7 @@ export async function ensureDealerDueStatement(dealerId: string, statementDate: 
         statementDate,
         token,
         dealerName,
-        dealerMobile: dealer.mobile || null,
+        dealerMobile,
         snapshot: JSON.stringify(snapshot)
       }
     }
@@ -524,7 +527,7 @@ export async function buildAdminDueSnapshot(): Promise<AdminDueSnapshot> {
     if (!dealerDueStatementHasBalance(snapshot)) continue;
     rows.push({
       dealerId: dealer.id,
-      dealerName: dealer.name,
+      dealerName: dealer.statementName,
       customerCount: snapshot.customerCount,
       remainingAmount: snapshot.remainingAmount,
       cashDue: snapshot.cashDue,
@@ -619,15 +622,48 @@ export async function markDealerDueWhatsApp(id: string, status: string): Promise
   );
 }
 
-export async function listActiveDealersForStatements(): Promise<Array<{ id: string; name: string }>> {
+export type StatementDealer = {
+  id: string;
+  name: string;
+  statementName: string;
+  isActive: boolean;
+  whatsappName: string;
+  representativeMissing: boolean;
+};
+
+export async function listActiveDealersForStatements(): Promise<StatementDealer[]> {
   const dealers = await Dealer.findAll({
-    where: { role: 'dealer', isActive: true },
-    attributes: ['id', 'firstName', 'lastName', 'username']
+    where: { role: 'dealer' },
+    attributes: ['id', 'firstName', 'lastName', 'username', 'mobile', 'isActive', 'representativeIds', 'seniorRepresentativeId']
   });
-  return dealers.map((dealer) => ({
-    id: dealer.id,
-    name: `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim() || dealer.username || dealer.id
-  }));
+  const rows: StatementDealer[] = [];
+  for (const dealer of dealers) {
+    if (dealer.id === 'unassigned') continue;
+    const name = `${dealer.firstName || ''} ${dealer.lastName || ''}`.trim() || dealer.username || dealer.id;
+    const active = dealer.isActive !== false;
+    if (!active) {
+      const recipient = await dueStatementWhatsAppTarget(dealer);
+      const seniorName = recipient.representative?.name || '';
+      rows.push({
+        id: dealer.id,
+        name,
+        statementName: seniorName ? `${name} (inactive) · ${seniorName}` : `${name} (inactive)`,
+        isActive: false,
+        whatsappName: seniorName,
+        representativeMissing: recipient.representativeMissing
+      });
+      continue;
+    }
+    rows.push({
+      id: dealer.id,
+      name,
+      statementName: name,
+      isActive: true,
+      whatsappName: name,
+      representativeMissing: false
+    });
+  }
+  return rows;
 }
 
 export function dealerDueStatementHasBalance(snapshot: DealerDueSnapshot | AdminDueSnapshot): boolean {
