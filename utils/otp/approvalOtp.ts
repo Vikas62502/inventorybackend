@@ -7,6 +7,7 @@ import ApprovalOtp, {
 } from '../../models/ApprovalOtp';
 import { listQuotationAssignable, type QuotationAssignable } from '../assignableQuotation';
 import {
+  Customer,
   Dealer,
   Quotation,
   QuotationProduct,
@@ -101,6 +102,14 @@ export const normalizePurpose = (raw: unknown): ApprovalOtpPurpose => {
     p === 'accountsprofitunlock'
   ) {
     return 'accounts_profit_unlock';
+  }
+  if (
+    p === 'customer_transfer' ||
+    p === 'customertransfer' ||
+    p === 'quotation_edit' ||
+    p === 'customer_edit'
+  ) {
+    return 'customer_transfer';
   }
   throw new ApprovalOtpValidationError(`Unsupported OTP purpose: ${p}`);
 };
@@ -225,7 +234,49 @@ const smsMessageContext = (
   if (purpose === 'installation_submit') return 'installation submit';
   if (purpose === 'visit_action') return 'visit action';
   if (purpose === 'accounts_profit_unlock') return 'accounts cost of site unlock';
+  if (purpose === 'customer_transfer') return approveContext || 'customer transfer';
   return approveContext || 'quotation approval';
+};
+
+const otpSmsName = (raw: unknown): string =>
+  String(raw || '')
+    .replace(/[^a-zA-Z0-9 .]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+
+/**
+ * Same dealer → "<customer name> price modification".
+ * Different dealer → "<customer name> transfer to <dealer name>".
+ */
+const resolveCustomerTransferSmsContext = async (
+  quotationId: string,
+  dealerIdRaw?: string
+): Promise<string> => {
+  const quotation = await Quotation.findByPk(quotationId);
+  if (!quotation) throw new Error(`Quotation ${quotationId} not found`);
+  const customer = quotation.customerId ? await Customer.findByPk(quotation.customerId) : null;
+  const customerName =
+    otpSmsName(`${customer?.firstName || ''} ${customer?.lastName || ''}`) || 'customer';
+  const dealerId = String(dealerIdRaw || quotation.dealerId || '').trim();
+  const customerQuotations = quotation.customerId
+    ? await Quotation.findAll({
+        where: { customerId: quotation.customerId },
+        attributes: ['dealerId']
+      })
+    : [quotation];
+  const dealerUnchanged =
+    Boolean(dealerId) &&
+    customerQuotations.every((row) => String(row.dealerId || '').trim() === dealerId);
+  if (!dealerId || dealerUnchanged) {
+    return `${customerName} price modification`;
+  }
+  const dealer = await Dealer.findByPk(dealerId);
+  const dealerName =
+    otpSmsName(`${dealer?.firstName || ''} ${dealer?.lastName || ''}`) ||
+    otpSmsName(dealer?.username) ||
+    'dealer';
+  return `${customerName} transfer to ${dealerName}`;
 };
 
 const generateFourDigitOtp = (): string => {
@@ -333,6 +384,8 @@ export const sendApprovalOtp = async (input: {
   visitAction?: string;
   /** FE step name (alias step_label) stored with the pending OTP. */
   stepLabel?: string;
+  /** customer_transfer: dealer the customer is being moved to. */
+  dealerId?: string;
   /** Caller identity (JWT) — used by visit_action to enforce "caller is that visitor or admin". */
   actor?: OtpActor;
 }): Promise<SendApprovalOtpResult> => {
@@ -354,7 +407,9 @@ export const sendApprovalOtp = async (input: {
 
   // visit_action / accounts_profit_unlock do not need a quotations row.
   const smsParts =
-    purpose === 'visit_action' || purpose === 'accounts_profit_unlock'
+    purpose === 'visit_action' ||
+    purpose === 'accounts_profit_unlock' ||
+    purpose === 'customer_transfer'
       ? { systemSize: '', amount: '', systemSet: '', phase: '' }
       : await resolveOtpSmsPartsFromQuotation(quotationId);
   let visitId: string | null = null;
@@ -403,12 +458,15 @@ export const sendApprovalOtp = async (input: {
   const otp = generateFourDigitOtp();
   const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
-  const approveContext = buildOtpContext({
-    systemSize: smsParts.systemSize,
-    amount: smsParts.amount,
-    systemSet: smsParts.systemSet,
-    phase: smsParts.phase
-  });
+  const approveContext =
+    purpose === 'customer_transfer'
+      ? await resolveCustomerTransferSmsContext(quotationId, input.dealerId)
+      : buildOtpContext({
+          systemSize: smsParts.systemSize,
+          amount: smsParts.amount,
+          systemSet: smsParts.systemSet,
+          phase: smsParts.phase
+        });
   const context = smsMessageContext(purpose, approveContext);
 
   await clearQuotationOtps(quotationId, purpose, visitId);

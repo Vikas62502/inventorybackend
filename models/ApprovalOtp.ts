@@ -10,7 +10,8 @@ export type ApprovalOtpPurpose =
   | 'metering_step'
   | 'installation_submit'
   | 'visit_action'
-  | 'accounts_profit_unlock';
+  | 'accounts_profit_unlock'
+  | 'customer_transfer';
 
 interface ApprovalOtpAttributes {
   id: number;

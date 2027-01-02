@@ -566,6 +566,7 @@ const runMiddlewares = async (
  * Returns false (and has already responded) when auth fails.
  */
 const authorizeAccountsOrAdmin = requireAnyAccess(['admin', 'accounts']);
+const authorizeQuotationsOrAdmin = requireAnyAccess(['admin', 'admin_quotations']);
 
 const requireOtpPurposeAuth = (
   purpose: ReturnType<typeof normalizePurpose>,
@@ -583,6 +584,9 @@ const requireOtpPurposeAuth = (
   }
   if (purpose === 'accounts_profit_unlock') {
     return runMiddlewares(req, res, [authenticateQuotation, authorizeAccountsOrAdmin]);
+  }
+  if (purpose === 'customer_transfer') {
+    return runMiddlewares(req, res, [authenticateQuotation, authorizeQuotationsOrAdmin]);
   }
   return Promise.resolve(true);
 };
@@ -743,7 +747,11 @@ app.post('/api/approval-otp/send', async (req: Request, res: Response) => {
           ? String(body.mobileNumber ?? body.mobile_number)
           : undefined,
       purpose: body.purpose != null ? String(body.purpose) : undefined,
-      otpPurpose: body.otpPurpose != null ? String(body.otpPurpose) : undefined
+      otpPurpose: body.otpPurpose != null ? String(body.otpPurpose) : undefined,
+      dealerId:
+        body.dealerId != null || body.dealer_id != null
+          ? String(body.dealerId ?? body.dealer_id)
+          : undefined
     });
     res.json({
       success: true,
