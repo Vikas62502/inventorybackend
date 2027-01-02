@@ -3,6 +3,7 @@ import express, { Router } from 'express';
 import {
   registerDealer,
   getDealerProfile,
+  listDealerDirectory,
   updateDealerProfile,
   getDealerStatistics,
   getDealerDashboardStats,
@@ -158,6 +159,8 @@ router.use(redisGetCache);
  *               $ref: '#/components/schemas/ErrorResponse'
  */
 router.get('/me', getDealerProfile);
+/** Active dealer names and ids for creating a quotation for another dealer. */
+router.get('/directory', listDealerDirectory);
 /** §DG — Dealer Office (office_inside subvendor) check for logged-in dealer. */
 router.get('/me/dealer-office', getMyDealerOfficeStatus);
 /** Dealer Office login — read-only own leaser (files, profit, leaser payments). */

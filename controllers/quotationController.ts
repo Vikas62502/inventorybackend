@@ -960,6 +960,22 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
       paymentStatus
     });
 
+    const requestedDealerId = String(
+      (req.body as any)?.dealerId ?? (req.body as any)?.dealer_id ?? (req.body as any)?.forDealerId ?? ''
+    ).trim();
+    let ownerDealerId = String(req.dealer.id);
+    if (requestedDealerId && requestedDealerId !== ownerDealerId) {
+      const targetDealer = await Dealer.findByPk(requestedDealerId);
+      if (!targetDealer || targetDealer.role !== 'dealer' || targetDealer.isActive === false) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VAL_DEALER', message: 'Select a valid dealer' }
+        });
+        return;
+      }
+      ownerDealerId = String(targetDealer.id);
+    }
+
     // Handle customer creation if customer object is provided
     let finalCustomerId = customerId;
     if (customer && !customerId) {
@@ -981,7 +997,7 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
             state: customer.address.state,
             pincode: customer.address.pincode,
             notes: customerNotes,
-            dealerId: req.dealer.id
+            dealerId: ownerDealerId
           });
         } catch (createErr: any) {
           const msg = String(createErr?.parent?.message || createErr?.message || '');
@@ -995,9 +1011,9 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
               streetAddress: customer.address.street,
               city: customer.address.city,
               state: customer.address.state,
-              pincode: customer.address.pincode,
-              dealerId: req.dealer.id
-            });
+            pincode: customer.address.pincode,
+            dealerId: ownerDealerId
+          });
           } else {
             throw createErr;
           }
@@ -1041,19 +1057,25 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
       return;
     }
 
-    // Verify customer belongs to dealer (admins can use any customer)
-    const where: any = { id: finalCustomerId };
-    if (req.dealer.role !== 'admin') {
-      where.dealerId = req.dealer.id;
-    }
-    const customerRecord = await Customer.findOne({ where });
+    // Verify customer belongs to the creating dealer, the selected dealer, or admin.
+    const customerRecord = await Customer.findByPk(finalCustomerId);
+    const customerDealerId = String(customerRecord?.dealerId || '');
+    const customerAllowed =
+      Boolean(customerRecord) &&
+      (req.dealer.role === 'admin' ||
+        customerDealerId === String(req.dealer.id) ||
+        customerDealerId === ownerDealerId);
 
-    if (!customerRecord) {
+    if (!customerRecord || !customerAllowed) {
       res.status(404).json({
         success: false,
         error: { code: 'RES_001', message: 'Customer not found' }
       });
       return;
+    }
+
+    if (customerDealerId !== ownerDealerId) {
+      await customerRecord.update({ dealerId: ownerDealerId });
     }
 
     // Source-of-truth duplicate guard: prevent creating another active quotation
@@ -1110,7 +1132,7 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
         status: { [Op.notIn]: ['rejected', 'completed'] }
       };
       if (req.dealer.role !== 'admin') {
-        duplicateWhere.dealerId = req.dealer.id;
+        duplicateWhere.dealerId = ownerDealerId;
       }
       const duplicateQuotation = await Quotation.findOne({
         where: duplicateWhere,
@@ -1398,13 +1420,13 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
       sourceQuotationId
     );
 
-    const dealerOfficeRow = await Dealer.findByPk(req.dealer.id, { attributes: ['officeLocation'] });
+    const dealerOfficeRow = await Dealer.findByPk(ownerDealerId, { attributes: ['officeLocation'] });
     const officeLocation = (dealerOfficeRow as any)?.officeLocation ?? null;
 
     // Create quotation - MUST save all pricing fields from frontend
     const quotation = await Quotation.create({
       id: quotationId,
-      dealerId: req.dealer.id,
+      dealerId: ownerDealerId,
       customerId: finalCustomerId,
       officeLocation,
       systemType: products.systemType,
@@ -1530,7 +1552,7 @@ export const createQuotation = async (req: Request, res: Response): Promise<void
       logError('Persist system_kw on create failed (non-fatal)', persistErr, { quotationId: quotation.id });
     }
 
-    logInfo('Quotation created', { quotationId: quotation.id, dealerId: req.dealer.id });
+    logInfo('Quotation created', { quotationId: quotation.id, dealerId: quotation.dealerId });
 
     res.status(201).json({
       success: true,

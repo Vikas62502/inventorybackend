@@ -320,6 +320,10 @@ export const createQuotationSchema = z.preprocess(
   is_current: booleanOrString.optional(),
   setAsCurrent: booleanOrString.optional(),
   set_as_current: booleanOrString.optional(),
+  // Create for another dealer — Zod strips unknown keys before the controller reads req.body.
+  dealerId: z.string().trim().max(64).optional().nullable(),
+  dealer_id: z.string().trim().max(64).optional().nullable(),
+  forDealerId: z.string().trim().max(64).optional().nullable(),
   // Commercial DCR/BOTH — accept at root so Zod does not strip them before the controller.
   pdfCommercialSet: booleanOrString.optional(),
   pdf_commercial_set: booleanOrString.optional(),

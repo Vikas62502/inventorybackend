@@ -397,6 +397,46 @@ export const getDealerStatistics = async (req: Request, res: Response): Promise<
   }
 };
 
+/** Active dealers a logged-in dealer can assign a new quotation to. */
+export const listDealerDirectory = async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!req.dealer) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'AUTH_003', message: 'User not authenticated' }
+      });
+      return;
+    }
+
+    const dealers = await Dealer.findAll({
+      where: { role: 'dealer', isActive: true },
+      attributes: ['id', 'firstName', 'lastName', 'username'],
+      order: [
+        ['firstName', 'ASC'],
+        ['lastName', 'ASC']
+      ]
+    });
+
+    res.json({
+      success: true,
+      data: {
+        dealers: dealers.map((row) => ({
+          id: row.id,
+          firstName: row.firstName,
+          lastName: row.lastName,
+          username: row.username
+        }))
+      }
+    });
+  } catch (error) {
+    logError('List dealer directory error', error, { dealerId: req.dealer?.id });
+    res.status(500).json({
+      success: false,
+      error: { code: 'SYS_001', message: 'Internal server error' }
+    });
+  }
+};
+
 // Get visitors list (for dealers to assign to visits)
 export const getVisitors = async (req: Request, res: Response): Promise<void> => {
   try {
