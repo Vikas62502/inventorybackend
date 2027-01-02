@@ -3312,4 +3312,195 @@ export const getSystemStatistics = async (req: Request, res: Response): Promise<
   }
 };
 
+/** Admin edit: move a quotation to another dealer and/or change loan or cash amount. */
+export const updateAdminQuotationOwnership = async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!req.dealer && !req.user) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'AUTH_003', message: 'Authentication required' }
+      });
+      return;
+    }
+
+    const { quotationId } = req.params;
+    const quotation = await Quotation.findByPk(quotationId);
+    if (!quotation) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'RES_001', message: 'Quotation not found' }
+      });
+      return;
+    }
+    if (!(await hasAdminQuotationsAccess(req, 'write', quotation))) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'AUTH_004', message: 'Insufficient permissions' }
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const nextDealerId = String(body.dealerId ?? body.dealer_id ?? '').trim();
+    const loanRaw = body.loanAmount ?? body.loan_amount;
+    const cashRaw = body.cashAmount ?? body.cash_amount;
+    const wantsAmounts = loanRaw !== undefined || cashRaw !== undefined;
+    const previousDealerId = String(quotation.dealerId || '').trim();
+    const wantsDealer = Boolean(nextDealerId) && nextDealerId !== previousDealerId;
+
+    if (!wantsDealer && !wantsAmounts) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VAL_001', message: 'Select a dealer or enter a loan or cash amount' }
+      });
+      return;
+    }
+
+    let targetDealer: Dealer | null = null;
+    if (wantsDealer) {
+      targetDealer = await Dealer.findByPk(nextDealerId);
+      if (!targetDealer || targetDealer.role !== 'dealer') {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VAL_002', message: 'Select a valid dealer' }
+        });
+        return;
+      }
+    }
+
+    const paymentType =
+      normalizeApprovalPaymentType((quotation as any).paymentType) ??
+      normalizeApprovalPaymentType((quotation as any).paymentMode) ??
+      normalizeApprovalPaymentType((quotation as any).filePaymentType);
+
+    const amountPatch: { loanAmount?: number | null; cashAmount?: number | null } = {};
+    if (wantsAmounts) {
+      if (!paymentType) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VAL_003', message: 'Set the payment type before changing loan or cash amount' }
+        });
+        return;
+      }
+      const subtotal = pickQuotationSubtotalForPayments(
+        quotation.get({ plain: true }) as unknown as Record<string, unknown>
+      );
+      if (paymentType === 'cash') {
+        const cashAmount = parseInrAmount(cashRaw);
+        if (cashAmount == null || cashAmount <= 0) {
+          res.status(400).json({
+            success: false,
+            error: { code: 'VAL_CASH_AMT', message: 'Enter a cash amount' }
+          });
+          return;
+        }
+        amountPatch.loanAmount = null;
+        amountPatch.cashAmount = cashAmount;
+      } else {
+        const amountResult = resolveApproveLoanCashAmounts({
+          paymentType,
+          loanAmountRaw: loanRaw,
+          cashAmountRaw: cashRaw,
+          quotationSubtotal: subtotal
+        });
+        if (!amountResult.ok) {
+          res.status(400).json({
+            success: false,
+            error: { code: amountResult.code, message: amountResult.message }
+          });
+          return;
+        }
+        amountPatch.loanAmount = amountResult.loanAmount;
+        amountPatch.cashAmount = amountResult.cashAmount;
+      }
+    }
+
+    const transferredQuotationIds: string[] = [];
+    const sequelize = Quotation.sequelize;
+    if (!sequelize) {
+      throw new Error('Database unavailable');
+    }
+
+    await sequelize.transaction(async (transaction) => {
+      if (wantsDealer && targetDealer) {
+        await quotation.update({ dealerId: targetDealer.id }, { transaction });
+        transferredQuotationIds.push(quotation.id);
+
+        if (quotation.customerId) {
+          await Customer.update(
+            { dealerId: targetDealer.id },
+            { where: { id: quotation.customerId }, transaction }
+          );
+          const siblings = await Quotation.findAll({
+            where: {
+              customerId: quotation.customerId,
+              id: { [Op.ne]: quotation.id }
+            },
+            attributes: ['id'],
+            transaction
+          });
+          if (siblings.length > 0) {
+            const siblingIds = siblings.map((row) => row.id);
+            await Quotation.update(
+              { dealerId: targetDealer.id },
+              { where: { id: { [Op.in]: siblingIds } }, transaction }
+            );
+            transferredQuotationIds.push(...siblingIds);
+          }
+        }
+      }
+
+      if (wantsAmounts) {
+        await quotation.update(amountPatch, { transaction });
+      }
+    });
+
+    if (wantsAmounts && amountPatch.loanAmount != null) {
+      try {
+        const ledger = await SubvendorLedger.findOne({ where: { quotationId: quotation.id } });
+        if (ledger) await ledger.update({ loanAmount: amountPatch.loanAmount });
+      } catch (ledgerErr) {
+        logError('Update ledger loan amount after admin edit failed (non-fatal)', ledgerErr, {
+          quotationId
+        });
+      }
+    }
+
+    await quotation.reload();
+    const dealer = wantsDealer && targetDealer
+      ? targetDealer
+      : quotation.dealerId
+        ? await Dealer.findByPk(quotation.dealerId, { attributes: ['id', 'firstName', 'lastName', 'username'] })
+        : null;
+
+    res.json({
+      success: true,
+      data: {
+        id: quotation.id,
+        dealerId: quotation.dealerId,
+        dealer_id: quotation.dealerId,
+        dealer: dealer
+          ? {
+              id: dealer.id,
+              firstName: dealer.firstName,
+              lastName: dealer.lastName,
+              username: dealer.username
+            }
+          : null,
+        loanAmount: (quotation as any).loanAmount ?? null,
+        loan_amount: (quotation as any).loanAmount ?? null,
+        cashAmount: (quotation as any).cashAmount ?? null,
+        cash_amount: (quotation as any).cashAmount ?? null,
+        transferredQuotationIds
+      }
+    });
+  } catch (error) {
+    logError('Admin quotation ownership edit error', error, { quotationId: req.params.quotationId });
+    res.status(500).json({
+      success: false,
+      error: { code: 'SYS_001', message: 'Internal server error' }
+    });
+  }
+};
+
 

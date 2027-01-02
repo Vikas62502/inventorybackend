@@ -14,6 +14,7 @@ import {
   updateMeteringWccAfterDiscom,
   updateQuotationBankProcess,
   updateQuotationFileLogin,
+  updateAdminQuotationOwnership,
   getAllDealers,
   updateDealer,
   activateDealer,
@@ -202,6 +203,11 @@ router.patch(
   authorizeAdminQuotationsWrite,
   validate(fileLoginSchema),
   updateQuotationFileLogin
+);
+router.patch(
+  '/quotations/:quotationId/ownership',
+  authorizeAdminQuotationsWrite,
+  updateAdminQuotationOwnership
 );
 router.get('/divisions', requireAnyAccess(['admin', 'admin_quotations']), getDivisions);
 
